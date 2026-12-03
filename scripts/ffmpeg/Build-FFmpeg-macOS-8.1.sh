@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 FFMPEG_TAG="n8.1.4"
 FFMPEG_COMMIT="b591b1fc0f69af869a2462963b96ef8aeeb456b6"
 X264_COMMIT="0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee"
@@ -32,13 +32,19 @@ if [[ "$WORK_ROOT" == / || "$WORK_ROOT" == "$ROOT_DIR" ]]; then
   exit 2
 fi
 
+while [[ "$RUNTIME_DIR" == */ && "$RUNTIME_DIR" != / ]]; do
+  RUNTIME_DIR="${RUNTIME_DIR%/}"
+done
 runtime_parent="$(cd "$(dirname "$RUNTIME_DIR")" && pwd -P)"
-if [[ -L "$RUNTIME_DIR" ||
+runtime_leaf="${RUNTIME_DIR##*/}"
+if [[ -z "$runtime_leaf" || "$runtime_leaf" == . || "$runtime_leaf" == .. ||
+      -L "$RUNTIME_DIR" ||
       ( "$runtime_parent" != "$ROOT_DIR/Runtime/macos/osx-arm64" &&
         "$runtime_parent" != "$WORK_ROOT" && "$runtime_parent" != "$WORK_ROOT/"* ) ]]; then
   echo "Refusing to stage FFmpeg outside the repository macOS runtime or the task work root: '$RUNTIME_DIR'." >&2
   exit 2
 fi
+RUNTIME_DIR="$runtime_parent/$runtime_leaf"
 
 for tool in clang git install_name_tool make otool shasum; do
   if ! command -v "$tool" >/dev/null 2>&1; then
