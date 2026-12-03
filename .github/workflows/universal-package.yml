@@ -2,8 +2,15 @@ name: Universal Windows Package
 
 on:
   workflow_dispatch:
-  release:
-    types: [published]
+    inputs:
+      version:
+        description: 'Package version, for example 2.1.2-rc.1'
+        required: true
+        type: string
+      expected_commit:
+        description: 'Full commit SHA that the selected ref must resolve to'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -23,6 +30,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Verify candidate source and version
+        id: candidate
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          PACKAGE_VERSION: ${{ inputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:EXPECTED_COMMIT -notmatch '\A[0-9a-f]{40}\z') {
+            throw 'Expected commit must be a full commit SHA.'
+          }
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_COMMIT) {
+            throw 'Selected ref does not match the expected commit.'
+          }
+          if ($env:PACKAGE_VERSION -notmatch '\A\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?\z') {
+            throw 'Specify a numeric release version with an optional prerelease suffix.'
+          }
+          "version=$env:PACKAGE_VERSION" >> $env:GITHUB_OUTPUT
 
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7 # v5
@@ -44,27 +70,33 @@ jobs:
       - name: Package universal application
         id: package
         shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ steps.candidate.outputs.version }}
         run: |
-          $version = '${{ github.event.release.tag_name }}'.TrimStart('v')
-          if ([string]::IsNullOrWhiteSpace($version)) {
-            $version = '2.1.0-rc.17'
-          }
-
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = $env:PACKAGE_VERSION
           .\scripts\Package-UnifiedWindows.ps1 -Version $version
           $zipPath = "artifacts/$version/FramePlayer-Windows-x64-$version.zip"
+          $shaPath = "$zipPath.sha256"
+          $sidecar = (Get-Content -LiteralPath $shaPath -Raw).Trim() -split '\s+', 2
+          if ($sidecar.Count -ne 2 -or $sidecar[1] -cne (Split-Path -Leaf $zipPath) -or
+              (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ne $sidecar[0]) {
+            throw 'The package does not match its SHA-256 sidecar.'
+          }
           "zip_path=$zipPath" >> $env:GITHUB_OUTPUT
+          "sha_path=$shaPath" >> $env:GITHUB_OUTPUT
           "artifact_name=FramePlayer-Windows-x64-$version" >> $env:GITHUB_OUTPUT
 
       - name: Upload universal package
-        id: upload_release_zip
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ${{ steps.package.outputs.artifact_name }}
-          path: ${{ steps.package.outputs.zip_path }}
+          path: |
+            ${{ steps.package.outputs.zip_path }}
+            ${{ steps.package.outputs.sha_path }}
           if-no-files-found: error
 
       - name: Attest package provenance
         uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
         with:
-          subject-name: ${{ steps.package.outputs.artifact_name }}
-          subject-digest: sha256:${{ steps.upload_release_zip.outputs.artifact-digest }}
+          subject-path: ${{ steps.package.outputs.zip_path }}

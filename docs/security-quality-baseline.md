@@ -11,8 +11,8 @@ This document is the maintainer source of truth for the repository's automated s
 ## Active workflows
 
 - `.github/workflows/windows-ci.yml` runs repository hygiene and language analyzers, restores pinned runtimes, builds the Avalonia application, runs both test projects, and verifies a self-contained Windows package.
-- `.github/workflows/macos-avalonia.yml` builds and tests the same Avalonia application on macOS and verifies the Apple Silicon bundle and archive.
-- `.github/workflows/universal-package.yml` creates and attests the Windows release archive.
+- `.github/workflows/macos-avalonia.yml` builds and tests the same Avalonia application on macOS and verifies the Apple Silicon bundle and archive. Manual runs exercise the full job on the selected ref.
+- `.github/workflows/universal-package.yml` creates an unsigned Windows archive from an explicit version and verified commit, then uploads the SHA-256 sidecar and attests the ZIP bytes.
 - `.github/workflows/dependency-review.yml` rejects newly introduced dependencies with high-severity known vulnerabilities.
 - `.github/workflows/sonarqube.yml` analyzes the Avalonia application and shared libraries when `SONAR_TOKEN` is configured.
 
