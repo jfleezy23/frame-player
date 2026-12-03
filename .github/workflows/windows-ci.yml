@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,6 +29,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $docsOnly = $false
           $changedFiles = @()
           if ("${{ github.event_name }}" -eq "pull_request") {
@@ -70,6 +72,8 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           rustup component add clippy rustfmt
           rustc --version
           cargo --version
@@ -113,7 +117,9 @@ jobs:
       - name: Validate harness scripts
         if: steps.changes.outputs.docs_only != 'true'
         shell: pwsh
-        run: .\scripts\Test-RepoHarnessScripts.ps1
+        run: |
+          .\scripts\Test-RepoHarnessScripts.ps1
+          .\scripts\Test-WindowsReleaseGates.ps1
 
       - name: Analyze PowerShell scripts
         if: steps.changes.outputs.docs_only != 'true'
@@ -173,6 +179,8 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           shellcheck --version
           actionlint -version
           $shellScripts = @(git ls-files "*.sh")
@@ -185,6 +193,8 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo fmt --manifest-path .\native\frameplayer_ffmpeg_probe\Cargo.toml --all -- --check
           cargo clippy --manifest-path .\native\frameplayer_ffmpeg_probe\Cargo.toml --all-targets --all-features --locked -- -D warnings
           cargo test --manifest-path .\native\frameplayer_ffmpeg_probe\Cargo.toml --all-targets --all-features --locked
@@ -197,7 +207,9 @@ jobs:
       - name: Restore pinned FFmpeg export tools
         if: steps.changes.outputs.docs_only != 'true'
         shell: pwsh
-        run: .\scripts\Ensure-DevExportTools.ps1
+        run: |
+          $requireTools = "${{ github.event_name }}" -eq "workflow_dispatch"
+          .\scripts\Ensure-DevExportTools.ps1 -Required:$requireTools
 
       - name: Restore pinned FFmpeg export runtime
         if: steps.changes.outputs.docs_only != 'true'
@@ -213,12 +225,18 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           dotnet build .\src\FramePlayer.Avalonia\FramePlayer.Avalonia.csproj -c Release -r win-x64
+          dotnet restore .\tests\FramePlayer.Core.Tests\FramePlayer.Core.Tests.csproj -r win-x64
+          dotnet restore .\tests\FramePlayer.Avalonia.Tests\FramePlayer.Avalonia.Tests.csproj -r win-x64
 
       - name: Verify C# formatting
         if: steps.changes.outputs.docs_only != 'true'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           dotnet format .\src\FramePlayer.Avalonia\FramePlayer.Avalonia.csproj whitespace --verify-no-changes --no-restore
           dotnet format .\tests\FramePlayer.Core.Tests\FramePlayer.Core.Tests.csproj whitespace --verify-no-changes --no-restore
           dotnet format .\tests\FramePlayer.Avalonia.Tests\FramePlayer.Avalonia.Tests.csproj whitespace --verify-no-changes --no-restore
@@ -229,7 +247,11 @@ jobs:
       - name: Run cold-path unit tests
         if: steps.changes.outputs.docs_only != 'true'
         shell: pwsh
+        env:
+          FRAMEPLAYER_REQUIRE_EXPORT_FIXTURE_TOOLS: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           dotnet test .\tests\FramePlayer.Core.Tests\FramePlayer.Core.Tests.csproj -c Release -r win-x64
           dotnet test .\tests\FramePlayer.Avalonia.Tests\FramePlayer.Avalonia.Tests.csproj -c Release -r win-x64 --filter "Category=ContextMenu"
           dotnet test .\tests\FramePlayer.Avalonia.Tests\FramePlayer.Avalonia.Tests.csproj -c Release -r win-x64 --filter "Category!=ReleaseCandidate"

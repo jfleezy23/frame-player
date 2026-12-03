@@ -15,7 +15,7 @@ param(
     [string]$Configuration = "Release",
 
     [Parameter(Mandatory = $false)]
-    [string[]]$IncludeExtensions = @(".avi", ".m4v", ".mkv", ".mp4", ".wmv"),
+    [string[]]$IncludeExtensions = @(".avi", ".m4v", ".mkv", ".mov", ".mp4", ".wmv"),
 
     [Parameter(Mandatory = $false)]
     [int]$PerFileTimeoutSeconds = 120,
@@ -78,10 +78,6 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 if ([string]::IsNullOrWhiteSpace($Output)) {
     $Output = Join-Path $repoRoot "artifacts\unified-windows-rust-corpus"
 }
-
-$outputDirectory = (Resolve-Path -LiteralPath (New-Item -ItemType Directory -Path $Output -Force)).Path
-$resultsDirectory = Join-Path $outputDirectory "test-results"
-New-Item -ItemType Directory -Force -Path $resultsDirectory | Out-Null
 
 function Invoke-ExternalStep {
     param(
@@ -157,35 +153,33 @@ function Stop-ProcessTree {
 function Get-MediaDurationSeconds {
     param(
         [Parameter(Mandatory = $true)]
+        [string]$FfprobePath,
+
+        [Parameter(Mandatory = $true)]
         [string]$FilePath
     )
 
-    $ffprobePath = Join-Path $repoRoot "Runtime\ffmpeg-tools\ffprobe.exe"
-    if (-not (Test-Path -LiteralPath $ffprobePath)) {
-        return $null
+    # Handle the exit code here so the failure names the media and the probe error.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $durationText = & $FfprobePath `
+        -v error `
+        -show_entries format=duration `
+        -of default=noprint_wrappers=1:nokey=1 `
+        $FilePath 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "ffprobe failed for '$FilePath' (exit code ${LASTEXITCODE}): $($durationText -join ' ')"
     }
 
-    try {
-        $durationText = & $ffprobePath `
-            -v error `
-            -show_entries format=duration `
-            -of default=noprint_wrappers=1:nokey=1 `
-            $FilePath 2>$null
-
-        $duration = 0d
-        if ([double]::TryParse(
-            [string]$durationText,
-            [Globalization.NumberStyles]::Float,
-            [Globalization.CultureInfo]::InvariantCulture,
-            [ref]$duration)) {
-            return $duration
-        }
-    }
-    catch {
-        return $null
+    $duration = 0d
+    if (-not [double]::TryParse(
+        [string]$durationText,
+        [Globalization.NumberStyles]::Float,
+        [Globalization.CultureInfo]::InvariantCulture,
+        [ref]$duration) -or -not [double]::IsFinite($duration) -or $duration -le 0d) {
+        throw "ffprobe did not report a positive duration for '$FilePath': $durationText"
     }
 
-    return $null
+    return $duration
 }
 
 function Invoke-DotnetWithTimeout {
@@ -292,13 +286,8 @@ function Add-CorpusFile {
     }
 }
 
-$samplePath = Join-Path $repoRoot "dist\Frame Player\sample-test.mp4"
-if (Test-Path -LiteralPath $samplePath) {
-    Add-CorpusFile -FilePath $samplePath
-}
-
-if (-not (Test-Path -LiteralPath $CorpusPath)) {
-    throw "Corpus path does not exist: $CorpusPath"
+if (-not (Test-Path -LiteralPath $CorpusPath -PathType Container)) {
+    throw "Corpus path does not exist or is not a directory: $CorpusPath"
 }
 
 $corpusFiles = @(
@@ -307,20 +296,38 @@ $corpusFiles = @(
         Sort-Object FullName
 )
 
+if ($corpusFiles.Count -eq 0) {
+    throw "No supported corpus files were found in '$CorpusPath'."
+}
+
 if ($MaxCorpusFiles -gt 0) {
     $corpusFiles = @($corpusFiles | Select-Object -First $MaxCorpusFiles)
+}
+
+$samplePath = Join-Path $repoRoot "dist\Frame Player\sample-test.mp4"
+if (Test-Path -LiteralPath $samplePath -PathType Leaf) {
+    Add-CorpusFile -FilePath $samplePath
 }
 
 foreach ($file in $corpusFiles) {
     Add-CorpusFile -FilePath $file.FullName
 }
 
-if ($files.Count -eq 0) {
-    throw "No supported corpus files were found."
-}
+$outputDirectory = (New-Item -ItemType Directory -Path $Output -Force).FullName
+# Give every invocation its own evidence directory. An earlier TRX cannot satisfy this run.
+$resultsDirectory = (New-Item -ItemType Directory -Path (
+    Join-Path $outputDirectory ("test-results\" + [Guid]::NewGuid().ToString("N")))).FullName
 
 Write-Host ("Unified Windows Rust corpus files: {0}" -f $files.Count)
 Write-Host ("Corpus output: {0}" -f $outputDirectory)
+
+Invoke-ExternalStep -Name "Restore pinned FFmpeg fixture tools" -Command {
+    & (Join-Path $PSScriptRoot "Ensure-DevExportTools.ps1") -Required
+}
+$ffprobePath = Join-Path $repoRoot "Runtime\ffmpeg-tools\ffprobe.exe"
+if (-not (Test-Path -LiteralPath $ffprobePath -PathType Leaf)) {
+    throw "Required FFmpeg duration probe was not restored: '$ffprobePath'."
+}
 
 Invoke-ExternalStep -Name "Restore pinned playback runtime" -Command {
     & (Join-Path $PSScriptRoot "Ensure-DevRuntime.ps1")
@@ -342,6 +349,23 @@ if (-not $SkipPackage.IsPresent) {
 }
 
 $testProject = Join-Path $repoRoot "tests\FramePlayer.Avalonia.Tests\FramePlayer.Avalonia.Tests.csproj"
+$testClass = "FramePlayer.Avalonia.Tests.RustFfmpegProbeTests"
+# A count alone would accept an accidental replacement for a required case.
+$requiredTestNames = @(
+    "$testClass.DecodeCore_RejectsMissingRequestBeforeNativeLoad",
+    "$testClass.TryProbe_ReportsMissingRuntimeDirectoryWithoutLoadingNativeLibrary",
+    "$testClass.NotRunResult_IsExplicitlyUnavailable",
+    "$testClass.TryProbe_LoadsNativeProbeWhenRuntimeDirectoryIsProvided",
+    "$testClass.TryProbe_DecodesNativeErrorMessageWhenRuntimeDirectoryIsMissing",
+    "$testClass.ExactGlobalFrameIndex_MatchesManagedIndexForSampleMedia",
+    "$testClass.DecodeCore_DecodesIndexedWindowIntoNativeBgraBuffers",
+    "$testClass.DecodeCore_RejectsFrameBeforeReturningWindowAboveByteLimit",
+    "$testClass.RustIndexedSeekWindows_RequireDecoderRealignmentBeforePlayback"
+)
+$playbackTestNames = @(
+    "$testClass.ForcedRustPlayback_RemainsResumableAfterCompareModeRoundTrip",
+    "$testClass.ForcedRustPlayback_RemainsMonotonicAfterIndexedSeek"
+)
 $results = New-Object System.Collections.Generic.List[object]
 
 for ($index = 0; $index -lt $files.Count; $index++) {
@@ -349,14 +373,20 @@ for ($index = 0; $index -lt $files.Count; $index++) {
     $displayIndex = $index + 1
     $slug = Get-SafeSlug -FilePath $filePath -Index $displayIndex
     $trxName = $slug + ".trx"
+    $trxPath = Join-Path $resultsDirectory $trxName
     $stdoutPath = Join-Path $resultsDirectory ($slug + ".stdout.log")
     $stderrPath = Join-Path $resultsDirectory ($slug + ".stderr.log")
-    $durationSeconds = Get-MediaDurationSeconds -FilePath $filePath
-    $playbackFlowEnabled = $null -eq $durationSeconds -or $durationSeconds -ge $PlaybackFlowMinimumDurationSeconds
-
     Write-Host ("-- Forced Rust corpus file {0}/{1}: {2}" -f $displayIndex, $files.Count, $filePath)
-    if ($null -ne $durationSeconds) {
-        Write-Host ("   Duration: {0:N3}s; playback-flow tests: {1}" -f $durationSeconds, $(if ($playbackFlowEnabled) { "enabled" } else { "skipped" }))
+    $durationSeconds = Get-MediaDurationSeconds -FfprobePath $ffprobePath -FilePath $filePath
+    $playbackFlowEnabled = $durationSeconds -ge $PlaybackFlowMinimumDurationSeconds
+    Write-Host ("   Duration: {0:N3}s; playback-flow tests: {1}" -f $durationSeconds, $(if ($playbackFlowEnabled) { "enabled" } else { "excluded (short clip)" }))
+    $expectedTestNames = $requiredTestNames
+    $testFilter = "FullyQualifiedName~$testClass"
+    if ($playbackFlowEnabled) {
+        $expectedTestNames += $playbackTestNames
+    }
+    else {
+        $testFilter += "&Category!=RustPlaybackFlow"
     }
 
     $env:FRAMEPLAYER_RUST_INDEX_TEST_MEDIA = $filePath
@@ -374,7 +404,7 @@ for ($index = 0; $index -lt $files.Count; $index++) {
         "--logger",
         ("trx;LogFileName={0}" -f $trxName),
         "--filter",
-        "FullyQualifiedName~RustFfmpegProbeTests"
+        $testFilter
     )
 
     $testProcessResult = Invoke-DotnetWithTimeout `
@@ -386,14 +416,30 @@ for ($index = 0; $index -lt $files.Count; $index++) {
 
     $timedOut = $testProcessResult.TimedOut
     $exitCode = $testProcessResult.ExitCode
+    $testEvidenceFailure = $null
+    if ($exitCode -eq 0) {
+        try {
+            & (Join-Path $PSScriptRoot "Assert-ExpectedTrxResults.ps1") -Path $trxPath -ExpectedTestNames $expectedTestNames
+        }
+        catch {
+            $testEvidenceFailure = $_.Exception.Message
+            Write-Warning ("Invalid test evidence for '{0}': {1}" -f $filePath, $testEvidenceFailure)
+        }
+    }
+
+    $succeeded = $exitCode -eq 0 -and $null -eq $testEvidenceFailure
     [void]$results.Add([pscustomobject]@{
         FilePath = $filePath
-        Succeeded = $exitCode -eq 0
+        Succeeded = $succeeded
         ExitCode = $exitCode
         TimedOut = $timedOut
         DurationSeconds = $durationSeconds
         PlaybackFlowEnabled = $playbackFlowEnabled
-        TrxPath = Join-Path $resultsDirectory $trxName
+        ExcludedTests = @(if (-not $playbackFlowEnabled) { $playbackTestNames })
+        ExpectedTestCount = $expectedTestNames.Count
+        VerifiedTestCount = if ($succeeded) { $expectedTestNames.Count } else { 0 }
+        TestEvidenceFailure = $testEvidenceFailure
+        TrxPath = $trxPath
         StandardOutputPath = $stdoutPath
         StandardErrorPath = $stderrPath
     })
@@ -433,13 +479,12 @@ $markdown = New-Object System.Collections.Generic.List[string]
 [void]$markdown.Add(("- Fail: {0}" -f $summary.FailCount))
 [void]$markdown.Add(("- Playback-flow minimum duration: {0:N3}s" -f $PlaybackFlowMinimumDurationSeconds))
 [void]$markdown.Add("")
-[void]$markdown.Add("| Result | Playback flow | Duration | File | TRX |")
-[void]$markdown.Add("| --- | --- | ---: | --- | --- |")
+[void]$markdown.Add("| Result | Playback flow | Duration | Verified tests | File | TRX |")
+[void]$markdown.Add("| --- | --- | ---: | ---: | --- | --- |")
 foreach ($result in $results) {
     $status = if ($result.Succeeded) { "PASS" } else { "FAIL" }
-    $playbackStatus = if ($result.PlaybackFlowEnabled) { "enabled" } else { "skipped" }
-    $durationText = if ($null -eq $result.DurationSeconds) { "unknown" } else { "{0:N3}" -f $result.DurationSeconds }
-    [void]$markdown.Add(("| {0} | {1} | {2} | {3} | {4} |" -f $status, $playbackStatus, $durationText, $result.FilePath, $result.TrxPath))
+    $playbackStatus = if ($result.PlaybackFlowEnabled) { "enabled" } else { "excluded (short clip)" }
+    [void]$markdown.Add(("| {0} | {1} | {2:N3} | {3}/{4} | {5} | {6} |" -f $status, $playbackStatus, $result.DurationSeconds, $result.VerifiedTestCount, $result.ExpectedTestCount, $result.FilePath, $result.TrxPath))
 }
 
 Set-Content -LiteralPath $markdownPath -Value $markdown -Encoding UTF8

@@ -201,17 +201,6 @@ namespace FramePlayer.Avalonia.Tests
             Assert.Contains("CFBundleShortVersionString 2.1.0", workflow, StringComparison.Ordinal);
         }
 
-        [Fact]
-        public void UnifiedWindowsRustCorpus_DoesNotRequireExportToolsForPlaybackSmoke()
-        {
-            var root = FindRepositoryRoot();
-            var script = File.ReadAllText(Path.Combine(root, "scripts", "Run-UnifiedWindowsRustCorpus.ps1"));
-
-            Assert.Contains("Runtime\\ffmpeg-tools\\ffprobe.exe", script, StringComparison.Ordinal);
-            Assert.Contains("return $null", script, StringComparison.Ordinal);
-            Assert.DoesNotContain("Ensure-DevExportTools.ps1\") -Required", script, StringComparison.Ordinal);
-        }
-
         private static T RequireControl<T>(Window window, string name)
             where T : Control
         {

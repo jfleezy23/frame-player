@@ -110,21 +110,7 @@ namespace FramePlayer.Avalonia.Tests
             }
 
             var repoRoot = FindRepoRoot();
-            var mediaPath = Environment.GetEnvironmentVariable("FRAMEPLAYER_RUST_INDEX_TEST_MEDIA");
-            if (string.IsNullOrWhiteSpace(mediaPath))
-            {
-                mediaPath = Path.Combine(
-                    repoRoot,
-                    "Video Test Files",
-                    "frameplayer-expanded-corpus",
-                    "seed",
-                    "sample-test.mp4");
-            }
-
-            if (!File.Exists(mediaPath))
-            {
-                return;
-            }
+            var mediaPath = RequireMediaPath(repoRoot, "FRAMEPLAYER_RUST_INDEX_TEST_MEDIA", "seed", "sample-test.mp4");
 
             FfmpegRuntimeBootstrap.ConfigureForCurrentPlatform(repoRoot);
             var previousBuilderMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER");
@@ -171,11 +157,7 @@ namespace FramePlayer.Avalonia.Tests
             }
 
             var repoRoot = FindRepoRoot();
-            var mediaPath = ResolveSampleMediaPath(repoRoot);
-            if (!File.Exists(mediaPath))
-            {
-                return;
-            }
+            var mediaPath = RequireMediaPath(repoRoot, "FRAMEPLAYER_RUST_INDEX_TEST_MEDIA", "seed", "sample-test.mp4");
 
             FfmpegRuntimeBootstrap.ConfigureForCurrentPlatform(repoRoot);
             var previousBuilderMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER");
@@ -249,11 +231,7 @@ namespace FramePlayer.Avalonia.Tests
             }
 
             var repoRoot = FindRepoRoot();
-            var mediaPath = ResolveSampleMediaPath(repoRoot);
-            if (!File.Exists(mediaPath))
-            {
-                return;
-            }
+            var mediaPath = RequireMediaPath(repoRoot, "FRAMEPLAYER_RUST_INDEX_TEST_MEDIA", "seed", "sample-test.mp4");
 
             FfmpegRuntimeBootstrap.ConfigureForCurrentPlatform(repoRoot);
             var previousBuilderMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER");
@@ -305,6 +283,7 @@ namespace FramePlayer.Avalonia.Tests
         }
 
         [Fact]
+        [Trait("Category", "RustPlaybackFlow")]
         public async Task ForcedRustPlayback_RemainsResumableAfterCompareModeRoundTrip()
         {
             if (!string.Equals(
@@ -316,21 +295,7 @@ namespace FramePlayer.Avalonia.Tests
             }
 
             var repoRoot = FindRepoRoot();
-            var mediaPath = Environment.GetEnvironmentVariable("FRAMEPLAYER_RUST_PLAYBACK_TEST_MEDIA");
-            if (string.IsNullOrWhiteSpace(mediaPath))
-            {
-                mediaPath = Path.Combine(
-                    repoRoot,
-                    "Video Test Files",
-                    "frameplayer-expanded-corpus",
-                    "derived",
-                    "hevc-2398-20s.mp4");
-            }
-
-            if (!File.Exists(mediaPath))
-            {
-                return;
-            }
+            var mediaPath = RequireMediaPath(repoRoot, "FRAMEPLAYER_RUST_PLAYBACK_TEST_MEDIA", "derived", "hevc-2398-20s.mp4");
 
             FfmpegRuntimeBootstrap.ConfigureForCurrentPlatform(repoRoot);
             var previousBuilderMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER");
@@ -399,6 +364,7 @@ namespace FramePlayer.Avalonia.Tests
         }
 
         [Fact]
+        [Trait("Category", "RustPlaybackFlow")]
         public async Task ForcedRustPlayback_RemainsMonotonicAfterIndexedSeek()
         {
             if (!string.Equals(
@@ -410,21 +376,7 @@ namespace FramePlayer.Avalonia.Tests
             }
 
             var repoRoot = FindRepoRoot();
-            var mediaPath = Environment.GetEnvironmentVariable("FRAMEPLAYER_RUST_PLAYBACK_TEST_MEDIA");
-            if (string.IsNullOrWhiteSpace(mediaPath))
-            {
-                mediaPath = Path.Combine(
-                    repoRoot,
-                    "Video Test Files",
-                    "frameplayer-expanded-corpus",
-                    "derived",
-                    "hevc-2398-20s.mp4");
-            }
-
-            if (!File.Exists(mediaPath))
-            {
-                return;
-            }
+            var mediaPath = RequireMediaPath(repoRoot, "FRAMEPLAYER_RUST_PLAYBACK_TEST_MEDIA", "derived", "hevc-2398-20s.mp4");
 
             FfmpegRuntimeBootstrap.ConfigureForCurrentPlatform(repoRoot);
             var previousBuilderMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER");
@@ -530,20 +482,16 @@ namespace FramePlayer.Avalonia.Tests
             }
         }
 
-        private static string ResolveSampleMediaPath(string repoRoot)
+        private static string RequireMediaPath(string repoRoot, string variable, string corpusFolder, string fileName)
         {
-            var mediaPath = Environment.GetEnvironmentVariable("FRAMEPLAYER_RUST_INDEX_TEST_MEDIA");
-            if (!string.IsNullOrWhiteSpace(mediaPath))
+            var mediaPath = Environment.GetEnvironmentVariable(variable);
+            if (string.IsNullOrWhiteSpace(mediaPath))
             {
-                return mediaPath;
+                mediaPath = Path.Combine(repoRoot, "Video Test Files", "frameplayer-expanded-corpus", corpusFolder, fileName);
             }
 
-            return Path.Combine(
-                repoRoot,
-                "Video Test Files",
-                "frameplayer-expanded-corpus",
-                "seed",
-                "sample-test.mp4");
+            Assert.True(File.Exists(mediaPath), $"Rust test media is missing: '{mediaPath}'. Set {variable} to an existing video file.");
+            return mediaPath;
         }
 
         private static string FindRepoRoot()
