@@ -523,6 +523,85 @@ namespace FramePlayer.Avalonia.Tests
         }
 
         [Fact]
+        public void CompareStatus_TracksWhetherBothClipsAreLoaded()
+        {
+            _fixture.Run(() =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var left = new TestVideoReviewEngine { IsMediaOpen = true };
+                    var right = new TestVideoReviewEngine();
+                    SetPrivateField(window, "_primaryEngine", left);
+                    SetPrivateField(window, "_compareEngine", right);
+                    RequireControl<CheckBox>(window, "CompareModeCheckBox").IsChecked = true;
+                    var status = RequireControl<TextBlock>(window, "CompareStatusTextBlock");
+                    Assert.Equal("Compare: Load two videos to begin | Last sync: none", status.Text);
+
+                    right.IsMediaOpen = true;
+                    InvokePrivate(window, "UpdateCompareOptionState");
+                    Assert.Equal("Compare: Both videos loaded | Last sync: none", status.Text);
+
+                    left.IsMediaOpen = false;
+                    InvokePrivate(window, "UpdateCompareOptionState");
+                    Assert.Equal("Compare: Load two videos to begin | Last sync: none", status.Text);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void CompareMode_DisableImmediatelyShowsThePrimaryTimelineWithoutSeeking(bool primaryPlaying)
+        {
+            _fixture.Run(() =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var left = new TestVideoReviewEngine
+                    {
+                        IsMediaOpen = true,
+                        IsPlaying = primaryPlaying,
+                        MediaInfo = CreateMediaInfo("left.mp4", TimeSpan.FromSeconds(5))
+                    };
+                    var right = new TestVideoReviewEngine
+                    {
+                        IsMediaOpen = true,
+                        MediaInfo = CreateMediaInfo("right.mp4", TimeSpan.FromSeconds(20))
+                    };
+                    SetPrivateField(window, "_primaryEngine", left);
+                    SetPrivateField(window, "_compareEngine", right);
+                    var compare = RequireControl<CheckBox>(window, "CompareModeCheckBox");
+                    compare.IsChecked = true;
+                    using var leftFrame = CreateFrameBuffer(8, 4, TimeSpan.FromMilliseconds(500));
+                    using var rightFrame = CreateFrameBuffer(8, 4, TimeSpan.FromMilliseconds(1200));
+                    InvokePrivate(window, "SetPaneBitmap", ParsePane("Primary"), leftFrame);
+                    InvokePrivate(window, "SetPaneBitmap", ParsePane("Compare"), rightFrame);
+                    InvokePrivate(window, "RefreshAllPaneMasterTransportReadout", true, true);
+                    var timecode = RequireControl<TextBlock>(window, "TimecodeTextBlock");
+                    Assert.Equal("00:00:01.200 / 00:00:20.000", timecode.Text);
+
+                    compare.IsChecked = false;
+
+                    Assert.Equal("00:00:00.500 / 00:00:05.000", timecode.Text);
+                    Assert.Equal(0, left.SeekToTimeCallCount);
+                    Assert.Equal(0, left.SeekToFrameCallCount);
+                    Assert.Equal(0, left.PauseCallCount);
+                    Assert.Equal(primaryPlaying, left.IsPlaying);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Fact]
         public void CompareFramePresented_WhenCompareHidden_DoesNotReplaceCompareBitmap()
         {
             MainWindow? window = null;
@@ -1982,6 +2061,7 @@ namespace FramePlayer.Avalonia.Tests
                         await Task.Delay(TimeSpan.FromMilliseconds(10));
                     }
 
+                    InvokePrivate(window, "UpdateCompareOptionState");
                     Assert.Equal(
                         expectedStatus,
                         RequireControl<TextBlock>(

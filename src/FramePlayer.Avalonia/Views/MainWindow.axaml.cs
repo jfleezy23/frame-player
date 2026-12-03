@@ -40,6 +40,7 @@ namespace FramePlayer.Avalonia.Views
         private readonly DiagnosticLogService _diagnosticLogService;
         private readonly IVideoReviewEngine _primaryEngine;
         private IVideoReviewEngine? _compareEngine;
+        private string? _compareSyncStatus;
         private DecodedFrameBuffer? _primaryFrameBuffer;
         private DecodedFrameBuffer? _compareFrameBuffer;
         private WriteableBitmap? _primaryReusableBitmap;
@@ -392,6 +393,8 @@ namespace FramePlayer.Avalonia.Views
 
                 try
                 {
+                    _compareSyncStatus = null;
+                    UpdateCompareStatus();
                     await engine.OpenAsync(filePath, CancellationToken.None);
                     if (Volatile.Read(ref _isClosed) != 0 ||
                         !IsPaneTransportIntentCurrent(pane, transportIntentGeneration) ||
@@ -442,6 +445,7 @@ namespace FramePlayer.Avalonia.Views
                         SetPaneState(pane, "Open failed");
                         PlaybackStateTextBlock.Text = "Open failed";
                         CacheStatusTextBlock.Text = ex.Message;
+                        UpdateCompareStatus();
                     }
                 }
             }
@@ -901,6 +905,7 @@ namespace FramePlayer.Avalonia.Views
                     return;
                 }
 
+                _compareSyncStatus = null;
                 await _primaryEngine.CloseAsync();
                 if (_compareEngine != null)
                 {
@@ -3588,6 +3593,7 @@ namespace FramePlayer.Avalonia.Views
             ComparePaneFooterBorder.IsVisible = false;
             CompareToolbarBorder.IsVisible = false;
             UpdatePaneSelectionVisuals();
+            RefreshAllPaneMasterTransportReadout();
             UpdateCompareOptionState();
             UpdateLoopUi();
             UpdateCacheStatusFromEngine();
@@ -3675,7 +3681,20 @@ namespace FramePlayer.Avalonia.Views
                 IsLinkedPaneZoomEnabled
                     ? "Zoom changes are mirrored between compare panes."
                     : "Zoom changes stay on the focused pane.");
+            UpdateCompareStatus();
             UpdateCommandStates();
+        }
+
+        private void UpdateCompareStatus()
+        {
+            if (!_primaryEngine.IsMediaOpen || _compareEngine?.IsMediaOpen != true)
+            {
+                _compareSyncStatus = null;
+                CompareStatusTextBlock.Text = "Compare: Load two videos to begin | Last sync: none";
+                return;
+            }
+
+            CompareStatusTextBlock.Text = _compareSyncStatus ?? "Compare: Both videos loaded | Last sync: none";
         }
 
         private void UpdateCommandStates()
@@ -3889,27 +3908,15 @@ namespace FramePlayer.Avalonia.Views
 
         private async void AlignRightToLeftButton_Click(object? sender, RoutedEventArgs e)
         {
-            if (_compareEngine == null || !_primaryEngine.IsMediaOpen || !_compareEngine.IsMediaOpen)
-            {
-                return;
-            }
-
-            CancelQueuedSliderScrubs();
-            var alignmentTask =
-                AlignPaneToPaneAsync(Pane.Primary, Pane.Compare);
-            var alignmentGeneration =
-                Volatile.Read(ref _allPaneTransportIntentGeneration);
-            var alignmentSucceeded = await alignmentTask;
-            if (Volatile.Read(ref _allPaneTransportIntentGeneration) ==
-                alignmentGeneration)
-            {
-                CompareStatusTextBlock.Text = alignmentSucceeded
-                    ? "Compare: synced right to left"
-                    : "Compare: synchronization failed; playback paused";
-            }
+            await AlignCompareToolbarAsync(Pane.Primary, Pane.Compare, "Compare: synced right to left");
         }
 
         private async void AlignLeftToRightButton_Click(object? sender, RoutedEventArgs e)
+        {
+            await AlignCompareToolbarAsync(Pane.Compare, Pane.Primary, "Compare: synced left to right");
+        }
+
+        private async Task AlignCompareToolbarAsync(Pane sourcePane, Pane targetPane, string completeStatus)
         {
             if (_compareEngine == null || !_primaryEngine.IsMediaOpen || !_compareEngine.IsMediaOpen)
             {
@@ -3917,17 +3924,22 @@ namespace FramePlayer.Avalonia.Views
             }
 
             CancelQueuedSliderScrubs();
-            var alignmentTask =
-                AlignPaneToPaneAsync(Pane.Compare, Pane.Primary);
-            var alignmentGeneration =
-                Volatile.Read(ref _allPaneTransportIntentGeneration);
+            var alignmentTask = AlignPaneToPaneAsync(sourcePane, targetPane);
+            var alignmentGeneration = Volatile.Read(ref _allPaneTransportIntentGeneration);
+            var primaryIntent = Volatile.Read(ref _primaryPaneTransportIntentGeneration);
+            var compareIntent = Volatile.Read(ref _comparePaneTransportIntentGeneration);
+            var compareModeGeneration = Volatile.Read(ref _compareModeTransitionGeneration);
             var alignmentSucceeded = await alignmentTask;
-            if (Volatile.Read(ref _allPaneTransportIntentGeneration) ==
-                alignmentGeneration)
+            if (Volatile.Read(ref _isClosed) == 0 &&
+                Volatile.Read(ref _allPaneTransportIntentGeneration) == alignmentGeneration &&
+                Volatile.Read(ref _compareModeTransitionGeneration) == compareModeGeneration &&
+                IsPaneTransportIntentCurrent(Pane.Primary, primaryIntent) &&
+                IsPaneTransportIntentCurrent(Pane.Compare, compareIntent))
             {
-                CompareStatusTextBlock.Text = alignmentSucceeded
-                    ? "Compare: synced left to right"
+                _compareSyncStatus = alignmentSucceeded
+                    ? completeStatus
                     : "Compare: synchronization failed; playback paused";
+                UpdateCompareStatus();
             }
         }
 
