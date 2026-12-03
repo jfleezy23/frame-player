@@ -1,5 +1,5 @@
+using Avalonia;
 using Avalonia.Controls;
-using FramePlayer.Core.Abstractions;
 using FramePlayer.Core.Models;
 using FramePlayer.Avalonia.Views;
 using FramePlayer.Engines.FFmpeg;
@@ -303,8 +303,6 @@ namespace FramePlayer.Avalonia.Tests
             var previousBuilderMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER");
             var previousDecodeMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_DECODE_CORE");
             var previousConverterMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_FRAME_CONVERTER");
-            MainWindow? window = null;
-            FfmpegReviewEngine? primaryEngine = null;
 
             try
             {
@@ -314,51 +312,44 @@ namespace FramePlayer.Avalonia.Tests
 
                 await _fixture.RunAsync(async () =>
                 {
-                    window = new MainWindow();
-                    await InvokePrivateTask(window, "OpenMediaAsync", mediaPath, "pane-primary");
-                    primaryEngine = RequirePrivateField<FfmpegReviewEngine>(window, "_primaryEngine");
-                    Assert.True(primaryEngine.IsMediaOpen, primaryEngine.LastErrorMessage);
-                    await primaryEngine.PlayAsync();
+                    // PerTest isolation creates a new application and dispatcher for each dispatch.
+                    var playbackApplication = Application.Current;
+                    Assert.NotNull(playbackApplication);
+                    var window = new MainWindow();
+                    try
+                    {
+                        await InvokePrivateTask(window, "OpenMediaAsync", mediaPath, "pane-primary");
+                        var primaryEngine = RequirePrivateField<FfmpegReviewEngine>(window, "_primaryEngine");
+                        Assert.True(primaryEngine.IsMediaOpen, primaryEngine.LastErrorMessage);
+                        await primaryEngine.PlayAsync();
+                        await WaitForPlaybackHealthyAsync(primaryEngine, mediaPath, "initial playback");
+
+                        var compareMode = RequireControl<CheckBox>(window, "CompareModeCheckBox");
+                        compareMode.IsChecked = true;
+                        await WaitForPlaybackHealthyAsync(primaryEngine, mediaPath, "compare mode enabled");
+                        compareMode.IsChecked = false;
+                        await WaitForPlaybackHealthyAsync(primaryEngine, mediaPath, "compare mode disabled");
+
+                        await primaryEngine.PauseAsync();
+                        await primaryEngine.PlayAsync();
+                        await WaitForPlaybackHealthyAsync(primaryEngine, mediaPath, "resume after compare mode");
+
+                        Assert.Same(playbackApplication, Application.Current);
+                        Assert.True(primaryEngine.IsMediaOpen);
+                        Assert.True(primaryEngine.IsPlaying, primaryEngine.LastErrorMessage);
+                        Assert.True(string.IsNullOrWhiteSpace(primaryEngine.LastErrorMessage), primaryEngine.LastErrorMessage);
+                    }
+                    finally
+                    {
+                        window.Close();
+                        await RequirePrivateField<Task>(window, "_engineDisposalTask");
+                    }
                 },
                 TimeSpan.FromSeconds(20d),
-                "Open and play forced-Rust media: " + mediaPath);
-
-                await WaitForPlaybackHealthyAsync(primaryEngine!, mediaPath, "initial playback");
-
-                _fixture.Run(() =>
-                {
-                    RequireControl<CheckBox>(window!, "CompareModeCheckBox").IsChecked = true;
-                });
-                await WaitForPlaybackHealthyAsync(primaryEngine!, mediaPath, "compare mode enabled");
-
-                _fixture.Run(() =>
-                {
-                    RequireControl<CheckBox>(window!, "CompareModeCheckBox").IsChecked = false;
-                });
-                await WaitForPlaybackHealthyAsync(primaryEngine!, mediaPath, "compare mode disabled");
-
-                await primaryEngine!.PauseAsync();
-                await primaryEngine.PlayAsync();
-                await WaitForPlaybackHealthyAsync(primaryEngine, mediaPath, "resume after compare mode");
-
-                Assert.True(primaryEngine.IsMediaOpen);
-                Assert.True(primaryEngine.IsPlaying, primaryEngine.LastErrorMessage);
-                Assert.True(string.IsNullOrWhiteSpace(primaryEngine.LastErrorMessage), primaryEngine.LastErrorMessage);
+                "Play forced-Rust media through compare mode: " + mediaPath);
             }
             finally
             {
-                if (primaryEngine != null)
-                {
-                    await primaryEngine.PauseAsync();
-                    await primaryEngine.CloseAsync();
-                    primaryEngine.Dispose();
-                }
-
-                if (window != null)
-                {
-                    await CloseAndDisposeCompareEngineAsync(window);
-                }
-
                 Environment.SetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER", previousBuilderMode);
                 Environment.SetEnvironmentVariable("FRAMEPLAYER_FFMPEG_DECODE_CORE", previousDecodeMode);
                 Environment.SetEnvironmentVariable("FRAMEPLAYER_FFMPEG_FRAME_CONVERTER", previousConverterMode);
@@ -557,17 +548,6 @@ namespace FramePlayer.Avalonia.Tests
             var field = target.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new MissingFieldException(target.GetType().FullName, fieldName);
             return (T)(field.GetValue(target) ?? throw new InvalidOperationException("Missing field value: " + fieldName + "."));
-        }
-
-        private static async Task CloseAndDisposeCompareEngineAsync(MainWindow window)
-        {
-            var field = typeof(MainWindow).GetField("_compareEngine", BindingFlags.Instance | BindingFlags.NonPublic)
-                ?? throw new MissingFieldException(typeof(MainWindow).FullName, "_compareEngine");
-            if (field.GetValue(window) is IVideoReviewEngine engine)
-            {
-                await engine.CloseAsync();
-                engine.Dispose();
-            }
         }
 
         private static async Task WaitForIndexAsync(FfmpegReviewEngine engine)
