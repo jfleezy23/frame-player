@@ -118,7 +118,10 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           .\scripts\Test-RepoHarnessScripts.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\scripts\Test-WindowsReleaseGates.ps1
 
       - name: Analyze PowerShell scripts

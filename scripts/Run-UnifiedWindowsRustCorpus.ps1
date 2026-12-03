@@ -161,15 +161,17 @@ function Get-MediaDurationSeconds {
 
     # Handle the exit code here so the failure names the media and the probe error.
     $PSNativeCommandUseErrorActionPreference = $false
-    $durationText = & $FfprobePath `
+    $probeOutput = @(& $FfprobePath `
         -v error `
         -show_entries format=duration `
         -of default=noprint_wrappers=1:nokey=1 `
-        $FilePath 2>&1
+        $FilePath 2>&1)
     if ($LASTEXITCODE -ne 0) {
-        throw "ffprobe failed for '$FilePath' (exit code ${LASTEXITCODE}): $($durationText -join ' ')"
+        throw "ffprobe failed for '$FilePath' (exit code ${LASTEXITCODE}): $($probeOutput -join ' ')"
     }
 
+    # PowerShell 7 captures redirected native stderr as ErrorRecords.
+    $durationText = ($probeOutput | Where-Object { $_ -is [string] }) -join ' '
     $duration = 0d
     if (-not [double]::TryParse(
         [string]$durationText,
@@ -377,7 +379,29 @@ for ($index = 0; $index -lt $files.Count; $index++) {
     $stdoutPath = Join-Path $resultsDirectory ($slug + ".stdout.log")
     $stderrPath = Join-Path $resultsDirectory ($slug + ".stderr.log")
     Write-Host ("-- Forced Rust corpus file {0}/{1}: {2}" -f $displayIndex, $files.Count, $filePath)
-    $durationSeconds = Get-MediaDurationSeconds -FfprobePath $ffprobePath -FilePath $filePath
+    try {
+        $durationSeconds = Get-MediaDurationSeconds -FfprobePath $ffprobePath -FilePath $filePath
+    }
+    catch {
+        $failure = $_.Exception.Message
+        Write-Warning $failure
+        [void]$results.Add([pscustomobject]@{
+            FilePath = $filePath
+            Succeeded = $false
+            ExitCode = $null
+            TimedOut = $false
+            DurationSeconds = $null
+            PlaybackFlowEnabled = $false
+            ExcludedTests = @()
+            ExpectedTestCount = 0
+            VerifiedTestCount = 0
+            TestEvidenceFailure = $failure
+            TrxPath = $null
+            StandardOutputPath = $null
+            StandardErrorPath = $null
+        })
+        continue
+    }
     $playbackFlowEnabled = $durationSeconds -ge $PlaybackFlowMinimumDurationSeconds
     Write-Host ("   Duration: {0:N3}s; playback-flow tests: {1}" -f $durationSeconds, $(if ($playbackFlowEnabled) { "enabled" } else { "excluded (short clip)" }))
     $expectedTestNames = $requiredTestNames
@@ -483,7 +507,9 @@ $markdown = New-Object System.Collections.Generic.List[string]
 [void]$markdown.Add("| --- | --- | ---: | ---: | --- | --- |")
 foreach ($result in $results) {
     $status = if ($result.Succeeded) { "PASS" } else { "FAIL" }
-    $playbackStatus = if ($result.PlaybackFlowEnabled) { "enabled" } else { "excluded (short clip)" }
+    $playbackStatus = if ($null -eq $result.DurationSeconds) { "duration probe failed" }
+        elseif ($result.PlaybackFlowEnabled) { "enabled" }
+        else { "excluded (short clip)" }
     [void]$markdown.Add(("| {0} | {1} | {2:N3} | {3}/{4} | {5} | {6} |" -f $status, $playbackStatus, $result.DurationSeconds, $result.VerifiedTestCount, $result.ExpectedTestCount, $result.FilePath, $result.TrxPath))
 }
 

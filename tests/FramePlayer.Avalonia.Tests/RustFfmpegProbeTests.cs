@@ -16,6 +16,8 @@ using Xunit;
 
 namespace FramePlayer.Avalonia.Tests
 {
+    // Keep renamed or added corpus cases in sync with the exact TRX expectations
+    // in scripts/Run-UnifiedWindowsRustCorpus.ps1.
     public sealed class RustFfmpegProbeTests : IClassFixture<AvaloniaHeadlessFixture>
     {
         private readonly AvaloniaHeadlessFixture _fixture;
