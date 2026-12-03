@@ -520,7 +520,11 @@ namespace FramePlayer.Avalonia.Tests
         {
             await Task.Delay(250);
 
-            Assert.True(engine.IsPlaying, "Playback stopped during " + phase + " for " + mediaPath + ".");
+            Assert.True(engine.IsPlaying,
+                $"Playback stopped during {phase} for {mediaPath}. " +
+                $"Position {engine.Position.PresentationTime}/{engine.MediaInfo.Duration}, " +
+                $"anchor '{engine.LastAnchorStrategy}', video error '{engine.LastErrorMessage}', " +
+                $"audio error '{engine.LastAudioErrorMessage}'.");
             Assert.True(
                 string.IsNullOrWhiteSpace(engine.LastErrorMessage),
                 "Playback reported an error during " + phase + " for " + mediaPath + ": " + engine.LastErrorMessage);
