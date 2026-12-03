@@ -579,20 +579,113 @@ namespace FramePlayer.Avalonia.Tests
                     var compare = RequireControl<CheckBox>(window, "CompareModeCheckBox");
                     compare.IsChecked = true;
                     using var leftFrame = CreateFrameBuffer(8, 4, TimeSpan.FromMilliseconds(500));
-                    using var rightFrame = CreateFrameBuffer(8, 4, TimeSpan.FromMilliseconds(1200));
+                    using var rightFrame = CreateFrameBuffer(8, 4, TimeSpan.FromSeconds(15));
                     InvokePrivate(window, "SetPaneBitmap", ParsePane("Primary"), leftFrame);
                     InvokePrivate(window, "SetPaneBitmap", ParsePane("Compare"), rightFrame);
                     InvokePrivate(window, "RefreshAllPaneMasterTransportReadout", true, true);
                     var timecode = RequireControl<TextBlock>(window, "TimecodeTextBlock");
-                    Assert.Equal("00:00:01.200 / 00:00:20.000", timecode.Text);
+                    var slider = RequireControl<Slider>(window, "PositionSlider");
+                    Assert.Equal("00:00:15.000 / 00:00:20.000", timecode.Text);
 
                     compare.IsChecked = false;
 
                     Assert.Equal("00:00:00.500 / 00:00:05.000", timecode.Text);
+                    Assert.Equal(5d, slider.Maximum);
+                    Assert.Equal(0.5d, slider.Value);
+                    Assert.Equal(primaryPlaying ? "Playing" : "Paused",
+                        RequireControl<TextBlock>(window, "PlaybackStateTextBlock").Text);
                     Assert.Equal(0, left.SeekToTimeCallCount);
                     Assert.Equal(0, left.SeekToFrameCallCount);
                     Assert.Equal(0, left.PauseCallCount);
                     Assert.Equal(primaryPlaying, left.IsPlaying);
+                    if (!primaryPlaying)
+                    {
+                        compare.IsChecked = true;
+                        Assert.Equal("00:00:15.000 / 00:00:20.000", timecode.Text);
+                        Assert.Equal(20d, slider.Maximum);
+                        Assert.Equal(0, left.SeekToTimeCallCount);
+                    }
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Fact]
+        public void CompareMode_DisableDiscardsPendingSharedScrubWithoutSeekingPrimary()
+        {
+            _fixture.Run(() =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var left = new TestVideoReviewEngine
+                    {
+                        IsMediaOpen = true,
+                        MediaInfo = CreateMediaInfo("left.mp4", TimeSpan.FromSeconds(5))
+                    };
+                    var right = new TestVideoReviewEngine
+                    {
+                        IsMediaOpen = true,
+                        MediaInfo = CreateMediaInfo("right.mp4", TimeSpan.FromSeconds(20))
+                    };
+                    SetPrivateField(window, "_primaryEngine", left);
+                    SetPrivateField(window, "_compareEngine", right);
+                    var compare = RequireControl<CheckBox>(window, "CompareModeCheckBox");
+                    compare.IsChecked = true;
+                    InvokePrivate(window, "QueueSliderScrub", TimeSpan.FromSeconds(3));
+                    Assert.True(GetPrivateField<bool>(window, "_hasPendingSliderScrubTarget"));
+
+                    compare.IsChecked = false;
+                    InvokePrivate(window, "SliderScrubTimer_Tick", null!, EventArgs.Empty);
+
+                    Assert.False(GetPrivateField<bool>(window, "_hasPendingSliderScrubTarget"));
+                    Assert.Equal(0, left.SeekToTimeCallCount);
+                    Assert.Equal(0, right.SeekToTimeCallCount);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Fact]
+        public void CompareMode_DisableClearsMasterDurationWhenOnlyTheRightClipIsLoaded()
+        {
+            _fixture.Run(() =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var left = new TestVideoReviewEngine();
+                    var right = new TestVideoReviewEngine
+                    {
+                        IsMediaOpen = true,
+                        MediaInfo = CreateMediaInfo("right.mp4", TimeSpan.FromSeconds(20))
+                    };
+                    SetPrivateField(window, "_primaryEngine", left);
+                    SetPrivateField(window, "_compareEngine", right);
+                    var compare = RequireControl<CheckBox>(window, "CompareModeCheckBox");
+                    var duration = RequireControl<TextBlock>(window, "DurationTextBlock");
+                    var slider = RequireControl<Slider>(window, "PositionSlider");
+                    compare.IsChecked = true;
+                    Assert.Equal("00:00:20.000", duration.Text);
+                    Assert.Equal(20d, slider.Maximum);
+
+                    compare.IsChecked = false;
+
+                    Assert.Equal("00:00:00.000", duration.Text);
+                    Assert.Equal(1d, slider.Maximum);
+                    // A later state event from the hidden clip must not restore its duration.
+                    InvokePrivate(window, "ApplyMasterTransportDuration");
+                    Assert.Equal("00:00:00.000", duration.Text);
+                    compare.IsChecked = true;
+                    Assert.Equal("00:00:20.000", duration.Text);
+                    Assert.Equal(0, left.SeekToTimeCallCount);
+                    Assert.Equal(0, right.SeekToTimeCallCount);
                 }
                 finally
                 {

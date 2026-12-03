@@ -393,12 +393,16 @@ namespace FramePlayer.Avalonia.Views
 
                 try
                 {
-                    _compareSyncStatus = null;
-                    UpdateCompareStatus();
                     await engine.OpenAsync(filePath, CancellationToken.None);
                     if (Volatile.Read(ref _isClosed) != 0 ||
-                        !IsPaneTransportIntentCurrent(pane, transportIntentGeneration) ||
                         !ReferenceEquals(engine, TryGetExistingEngine(pane)))
+                    {
+                        return;
+                    }
+
+                    _compareSyncStatus = null;
+                    UpdateCompareStatus();
+                    if (!IsPaneTransportIntentCurrent(pane, transportIntentGeneration))
                     {
                         return;
                     }
@@ -429,23 +433,24 @@ namespace FramePlayer.Avalonia.Views
                     UpdateCompareOptionState();
                     SetPaneState(pane, "Ready");
                     await RefreshMasterTransportReadoutForPaneOperationAsync(
-                            pane,
-                            engine,
-                            transportIntentGeneration,
-                            refreshPlaybackState: true,
-                            refreshWhenPaneIsNotMaster: true)
-                        .ConfigureAwait(false);
+                        pane,
+                        engine,
+                        transportIntentGeneration,
+                        refreshPlaybackState: true,
+                        refreshWhenPaneIsNotMaster: true);
                 }
                 catch (Exception ex)
                 {
                     if (Volatile.Read(ref _isClosed) == 0 &&
-                        IsPaneTransportIntentCurrent(pane, transportIntentGeneration) &&
                         ReferenceEquals(engine, TryGetExistingEngine(pane)))
                     {
-                        SetPaneState(pane, "Open failed");
-                        PlaybackStateTextBlock.Text = "Open failed";
-                        CacheStatusTextBlock.Text = ex.Message;
                         UpdateCompareStatus();
+                        if (IsPaneTransportIntentCurrent(pane, transportIntentGeneration))
+                        {
+                            SetPaneState(pane, "Open failed");
+                            PlaybackStateTextBlock.Text = "Open failed";
+                            CacheStatusTextBlock.Text = ex.Message;
+                        }
                     }
                 }
             }
@@ -582,7 +587,7 @@ namespace FramePlayer.Avalonia.Views
             }
 
             var compareEngine = _compareEngine;
-            return compareEngine != null && compareEngine.IsMediaOpen
+            return _isCompareModeSelected && compareEngine?.IsMediaOpen == true
                 ? compareEngine.MediaInfo.Duration
                 : TimeSpan.Zero;
         }
@@ -1977,26 +1982,21 @@ namespace FramePlayer.Avalonia.Views
             bool refreshPlaybackState = true,
             bool preferPresentedFrame = true)
         {
-            if (!_primaryEngine.IsMediaOpen)
-            {
-                return;
-            }
-
-            var masterPane = GetMasterTransportPane();
-            var masterEngine = TryGetExistingEngine(masterPane);
-            if (masterEngine == null || !masterEngine.IsMediaOpen)
-            {
-                return;
-            }
-
-            var duration = GetMasterTransportDuration();
-            var durationSeconds = Math.Max(1d, duration.TotalSeconds);
-            var durationText = FormatTime(duration);
             var wasUpdatingSliders = _isUpdatingSliders;
             _isUpdatingSliders = true;
             try
             {
                 ApplyMasterTransportDuration();
+                var masterPane = GetMasterTransportPane();
+                var masterEngine = TryGetExistingEngine(masterPane);
+                if (masterEngine?.IsMediaOpen != true)
+                {
+                    return;
+                }
+
+                var duration = GetMasterTransportDuration();
+                var durationSeconds = Math.Max(1d, duration.TotalSeconds);
+                var durationText = FormatTime(duration);
                 var frameBuffer = masterPane == Pane.Compare
                     ? _compareFrameBuffer
                     : _primaryFrameBuffer;
@@ -3532,6 +3532,12 @@ namespace FramePlayer.Avalonia.Views
 
             var compareModeTransitionGeneration = Interlocked.Increment(
                 ref _compareModeTransitionGeneration);
+            // A queued shared target belongs to the transport mode it was queued in.
+            lock (_sliderScrubStateLock)
+            {
+                _hasPendingSliderScrubTarget = false;
+            }
+            _sliderScrubTimer.Stop();
             _isCompareModeSelected = CompareModeCheckBox.IsChecked == true;
             _isAllPaneTransportSelected = _isCompareModeSelected;
             if (_isCompareModeSelected)
@@ -3578,6 +3584,7 @@ namespace FramePlayer.Avalonia.Views
             CompareToolbarBorder.IsVisible = true;
             SynchronizeCompareLoopPlaybackState();
             UpdatePaneSelectionVisuals();
+            RefreshAllPaneMasterTransportReadout();
             UpdateCompareOptionState();
             UpdateLoopUi();
             UpdateCacheStatusFromEngine();
