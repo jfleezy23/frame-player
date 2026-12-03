@@ -5942,7 +5942,8 @@ namespace FramePlayer.Avalonia.Views
             ComparePanePlayPausePauseIcon.IsVisible = state.IsPlaying;
             ApplyMasterTransportDuration();
 
-            if (ShouldApplyPaneStateToMasterTransport(Pane.Compare))
+            if (ShouldApplyPaneStateToMasterTransport(Pane.Compare) ||
+                (!_primaryEngine.IsMediaOpen && GetFocusedPane() == Pane.Compare))
             {
                 UpdateMainPlayPauseVisual();
                 PlaybackStateTextBlock.Text = FormatPlaybackState(state);

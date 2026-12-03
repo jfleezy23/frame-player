@@ -653,7 +653,7 @@ namespace FramePlayer.Avalonia.Tests
         }
 
         [Fact]
-        public async Task CompareMode_OpenOnlyRightClipCompletesPlaybackStatusAndClearsItOnExit()
+        public async Task CompareMode_RightOnlyPlaybackStatusTracksPlayPauseAndClearsOnExit()
         {
             await _fixture.RunAsync(async () =>
             {
@@ -664,7 +664,8 @@ namespace FramePlayer.Avalonia.Tests
                     {
                         MediaInfo = CreateMediaInfo("right.mp4", TimeSpan.FromSeconds(20))
                     };
-                    SetPrivateField(window, "_primaryEngine", new TestVideoReviewEngine());
+                    var left = new TestVideoReviewEngine();
+                    SetPrivateField(window, "_primaryEngine", left);
                     SetPrivateField(window, "_compareEngine", right);
                     var compare = RequireControl<CheckBox>(window, "CompareModeCheckBox");
                     var playback = RequireControl<TextBlock>(window, "PlaybackStateTextBlock");
@@ -673,6 +674,29 @@ namespace FramePlayer.Avalonia.Tests
                     await (Task)InvokePrivate(window, "OpenPathAsync", "/tmp/right.mp4", ParsePane("Compare"));
 
                     Assert.Equal("Paused", playback.Text);
+                    var playMenu = RequireControl<MenuItem>(window, "PlayPauseMenuItem");
+                    async Task ToggleAndApplyEngineStateAsync()
+                    {
+                        await InvokePrivateTask(window, "TogglePlaybackAsync", Type.EmptyTypes);
+                        InvokePrivate(window, "CompareEngine_StateChanged", right,
+                            new VideoReviewEngineStateChangedEventArgs(
+                                right.IsMediaOpen, right.IsPlaying, right.CurrentFilePath,
+                                right.LastErrorMessage, right.MediaInfo, right.Position));
+                        Dispatcher.UIThread.RunJobs();
+                    }
+
+                    await ToggleAndApplyEngineStateAsync();
+                    Assert.Equal("Playing", playback.Text);
+                    Assert.Equal("Pause", playMenu.Header);
+                    Assert.Equal(1, right.PlayCallCount);
+                    Assert.Equal(0, left.PlayCallCount);
+
+                    await ToggleAndApplyEngineStateAsync();
+                    Assert.Equal("Paused", playback.Text);
+                    Assert.Equal("Play", playMenu.Header);
+                    Assert.Equal(1, right.PauseCallCount);
+                    Assert.Equal(0, left.PauseCallCount);
+
                     compare.IsChecked = false;
 
                     Assert.Equal("A/V playback + frame review", playback.Text);
