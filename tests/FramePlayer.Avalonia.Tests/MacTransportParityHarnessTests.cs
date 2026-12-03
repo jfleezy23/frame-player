@@ -1065,6 +1065,25 @@ namespace FramePlayer.Avalonia.Tests
         }
 
         [Fact]
+        public void CompareWindow_ThreeFrameDriftLimitUsesTheNominalFramePeriod()
+        {
+            var roundedStep = TimeSpan.FromTicks(417_083);
+            Assert.Equal(TimeSpan.FromTicks(1_251_250), GetThreeFrameDriftLimit(24_000, 1_001, roundedStep));
+        }
+
+        private static TimeSpan GetThreeFrameDriftLimit(int frameRateNumerator, int frameRateDenominator, TimeSpan fallbackFrameStep)
+        {
+            if (frameRateNumerator <= 0 || frameRateDenominator <= 0)
+            {
+                return fallbackFrameStep + fallbackFrameStep + fallbackFrameStep;
+            }
+
+            // Round the three-frame interval once, rather than accumulating the truncation in PositionStep.
+            var numerator = 3L * TimeSpan.TicksPerSecond * frameRateDenominator;
+            return TimeSpan.FromTicks((numerator + frameRateNumerator - 1L) / frameRateNumerator);
+        }
+
+        [Fact]
         [Trait("Category", "ReleaseCandidate")]
         public async Task CompareWindow_LiveSyncInBothDirectionsKeepsIdenticalMediaSynchronized()
         {
@@ -1411,14 +1430,18 @@ namespace FramePlayer.Avalonia.Tests
                 Assert.True(
                     comparePresentedTimes.Max() - comparePresentedTimes.Min() >= frameStep + frameStep + frameStep,
                     "Right synchronized presentation remained frozen.");
+                var driftLimit = GetThreeFrameDriftLimit(
+                    primaryEngine.MediaInfo.NominalFrameRateNumerator,
+                    primaryEngine.MediaInfo.NominalFrameRateDenominator,
+                    frameStep);
                 Assert.True(
-                    maximumEngineDelta <= frameStep + frameStep + frameStep,
+                    maximumEngineDelta <= driftLimit,
                     "All-pane playback engines drifted too far apart. Maximum engine delta=" +
                     maximumEngineDelta +
                     " raw engine delta=" +
                     maximumRawEngineDelta +
-                    " frame step=" +
-                    frameStep);
+                    " three-frame limit=" +
+                    driftLimit);
                 Assert.True(
                     maximumPresentedDelta < frameStep,
                     "Sustained all-pane playback visibly lost synchronization. Maximum presented delta=" +
