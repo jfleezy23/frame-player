@@ -194,10 +194,6 @@ if ([string]::IsNullOrWhiteSpace($manifest.assetName)) {
 }
 
 $hasRemoteLocation = -not [string]::IsNullOrWhiteSpace($manifest.assetUrl) -or -not [string]::IsNullOrWhiteSpace($manifest.tag)
-if (-not $hasRemoteLocation) {
-    throw "Runtime manifest is missing both tag and assetUrl. CI/bootstrap cannot download the pinned FFmpeg 8.1-line runtime archive when local runtime artifacts are absent."
-}
-
 $archiveCandidatePaths = @()
 if (-not [string]::IsNullOrWhiteSpace($manifest.assetName)) {
     $archiveCandidatePaths += (Join-Path $runtimeRoot $manifest.assetName)
@@ -206,7 +202,18 @@ if (-not [string]::IsNullOrWhiteSpace($manifest.assetName)) {
 $archiveCandidatePaths = $archiveCandidatePaths | Select-Object -Unique
 $archivePath = $archiveCandidatePaths | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 
-$hasArchiveHash = -not [string]::IsNullOrWhiteSpace($manifest.assetSha256)
+if ($null -eq $archivePath -and -not $hasRemoteLocation) {
+    throw "No pinned FFmpeg playback archive is staged locally and the runtime manifest is missing both tag and assetUrl."
+}
+
+$expectedArchiveHash = [string]$manifest.assetSha256
+if ([string]::IsNullOrWhiteSpace($expectedArchiveHash)) {
+    throw "Runtime manifest is missing assetSha256 for archive validation."
+}
+if ($expectedArchiveHash -notmatch '\A[0-9a-fA-F]{64}\z') {
+    throw "Runtime manifest assetSha256 must contain 64 hexadecimal digits."
+}
+
 $temporaryDirectory = [System.IO.Path]::GetTempPath()
 $extractRoot = Join-Path $temporaryDirectory ("frameplayer-runtime-" + [Guid]::NewGuid().ToString("N"))
 $downloadedArchivePath = $null
@@ -216,14 +223,6 @@ New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
 
 try {
     if ($null -eq $archivePath) {
-        if (-not $hasRemoteLocation) {
-            throw "No valid local FFmpeg runtime candidate or archive was found. Run .\scripts\ffmpeg\Build-FFmpeg-8.1.ps1 first."
-        }
-
-        if (-not $hasArchiveHash) {
-            throw "Runtime manifest is missing assetSha256 for the runtime archive download."
-        }
-
         $downloadUrl = if (-not [string]::IsNullOrWhiteSpace($manifest.assetUrl)) {
             [string]$manifest.assetUrl
         }
@@ -240,11 +239,9 @@ try {
         Write-Host "Restoring FFmpeg runtime from local archive '$archivePath'."
     }
 
-    if ($hasArchiveHash) {
-        $archiveHash = Get-Sha256 -FilePath $archivePath
-        if ($archiveHash -ne $manifest.assetSha256.ToLowerInvariant()) {
-            throw "The FFmpeg runtime archive failed SHA256 validation."
-        }
+    $archiveHash = Get-Sha256 -FilePath $archivePath
+    if ($archiveHash -ne $expectedArchiveHash) {
+        throw "The FFmpeg runtime archive failed SHA256 validation."
     }
 
     Write-Host "Extracting runtime archive"

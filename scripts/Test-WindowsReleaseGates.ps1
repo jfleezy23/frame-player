@@ -41,6 +41,57 @@ try {
         & $sandboxRunner -CorpusPath $emptyCorpus -SkipPackage
     }
 
+    # A release candidate can be validated before its runtime archive is published.
+    $fixturePayload = Join-Path $workspace "playback-payload"
+    $fixtureArtifacts = Join-Path $workspace "artifacts"
+    New-Item -ItemType Directory -Path $fixturePayload, $fixtureArtifacts | Out-Null
+    $playbackFiles = @{}
+    foreach ($name in @("avcodec-62.dll", "avformat-62.dll", "avutil-60.dll",
+        "libwinpthread-1.dll", "swresample-6.dll", "swscale-9.dll")) {
+        $path = Join-Path $fixturePayload $name
+        Set-Content -LiteralPath $path -Value "Archive restore fixture for $name"
+        $playbackFiles[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    }
+    $archive = Join-Path $fixtureArtifacts "playback-candidate.zip"
+    Compress-Archive -Path (Join-Path $fixturePayload "*.dll") -DestinationPath $archive
+    $fixtureManifestPath = Join-Path $workspace "playback-manifest.json"
+    $fixtureManifest = @{
+        assetName = "playback-candidate.zip"
+        assetSha256 = ""
+        files = $playbackFiles
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Ensure-DevRuntime.ps1") -Destination $sandboxScripts -Force
+    $restoreRuntime = Join-Path $sandboxScripts "Ensure-DevRuntime.ps1"
+    $fixtureManifest | ConvertTo-Json | Set-Content -LiteralPath $fixtureManifestPath
+    Assert-Rejected -ExpectedError "missing assetSha256" -Command {
+        & $restoreRuntime -ManifestPath $fixtureManifestPath
+    }
+    $fixtureManifest.assetSha256 = "not-a-hash"
+    $fixtureManifest | ConvertTo-Json | Set-Content -LiteralPath $fixtureManifestPath
+    Assert-Rejected -ExpectedError "64 hexadecimal digits" -Command {
+        & $restoreRuntime -ManifestPath $fixtureManifestPath
+    }
+    $fixtureManifest.assetSha256 = "0" * 64
+    $fixtureManifest | ConvertTo-Json | Set-Content -LiteralPath $fixtureManifestPath
+    Assert-Rejected -ExpectedError "archive failed SHA256" -Command {
+        & $restoreRuntime -ManifestPath $fixtureManifestPath
+    }
+    $fixtureManifest.assetSha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+    $fixtureManifest.assetName = "missing-candidate.zip"
+    $fixtureManifest | ConvertTo-Json | Set-Content -LiteralPath $fixtureManifestPath
+    Assert-Rejected -ExpectedError "missing both tag and assetUrl" -Command {
+        & $restoreRuntime -ManifestPath $fixtureManifestPath
+    }
+    $fixtureManifest.assetName = "playback-candidate.zip"
+    $fixtureManifest | ConvertTo-Json | Set-Content -LiteralPath $fixtureManifestPath
+    & $restoreRuntime -ManifestPath $fixtureManifestPath
+    foreach ($entry in $playbackFiles.GetEnumerator()) {
+        $restoredPath = Join-Path $workspace "Runtime\ffmpeg\$($entry.Key)"
+        if ((Get-FileHash -LiteralPath $restoredPath -Algorithm SHA256).Hash -ne $entry.Value) {
+            throw "Offline playback runtime restore staged unexpected bytes for $($entry.Key)."
+        }
+    }
+
     $validator = Join-Path $PSScriptRoot "Assert-ExpectedTrxResults.ps1"
     $trxPath = Join-Path $workspace "test.trx"
     $expectedTests = @("FramePlayer.Tests.First", "FramePlayer.Tests.Second")
