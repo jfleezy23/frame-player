@@ -653,6 +653,43 @@ namespace FramePlayer.Avalonia.Tests
         }
 
         [Fact]
+        public async Task CompareMode_OpenOnlyRightClipCompletesPlaybackStatusAndClearsItOnExit()
+        {
+            await _fixture.RunAsync(async () =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var right = new TestVideoReviewEngine
+                    {
+                        MediaInfo = CreateMediaInfo("right.mp4", TimeSpan.FromSeconds(20))
+                    };
+                    SetPrivateField(window, "_primaryEngine", new TestVideoReviewEngine());
+                    SetPrivateField(window, "_compareEngine", right);
+                    var compare = RequireControl<CheckBox>(window, "CompareModeCheckBox");
+                    var playback = RequireControl<TextBlock>(window, "PlaybackStateTextBlock");
+                    compare.IsChecked = true;
+
+                    await (Task)InvokePrivate(window, "OpenPathAsync", "/tmp/right.mp4", ParsePane("Compare"));
+
+                    Assert.Equal("Paused", playback.Text);
+                    compare.IsChecked = false;
+
+                    Assert.Equal("A/V playback + frame review", playback.Text);
+                    Assert.Equal("--:--:--.--- / --:--:--.---",
+                        RequireControl<TextBlock>(window, "TimecodeTextBlock").Text);
+                    Assert.Equal("Frame --", RequireControl<TextBlock>(window, "CurrentFrameTextBlock").Text);
+                    Assert.Equal(0d, RequireControl<Slider>(window, "PositionSlider").Value);
+                    Assert.False(RequireControl<Button>(window, "PlayPauseButton").IsEnabled);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Fact]
         public void CompareMode_DisableClearsMasterDurationWhenOnlyTheRightClipIsLoaded()
         {
             _fixture.Run(() =>

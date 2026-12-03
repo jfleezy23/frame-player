@@ -1991,6 +1991,21 @@ namespace FramePlayer.Avalonia.Views
                 var masterEngine = TryGetExistingEngine(masterPane);
                 if (masterEngine?.IsMediaOpen != true)
                 {
+                    PositionSlider.Value = 0d;
+                    CurrentPositionTextBlock.Text = FormatTime(TimeSpan.Zero);
+                    CurrentFrameTextBlock.Text = "Frame --";
+                    TimecodeTextBlock.Text = "--:--:--.--- / --:--:--.---";
+                    FrameNumberTextBox.Text = string.Empty;
+                    if (refreshPlaybackState)
+                    {
+                        // The right pane can play while visible without owning the shared timeline.
+                        UpdateMainPlayPauseVisual();
+                        var focusedEngine = TryGetExistingEngine(GetFocusedPane());
+                        PlaybackStateTextBlock.Text = focusedEngine?.IsMediaOpen == true
+                            ? (ShouldShowMainPauseAction() ? "Playing" : "Paused")
+                            : "A/V playback + frame review";
+                    }
+
                     return;
                 }
 
