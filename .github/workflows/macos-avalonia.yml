@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -143,7 +144,7 @@ jobs:
           sha_path="$zip_path.sha256"
           test -f "$zip_path"
           test -f "$sha_path"
-          shasum -a 256 -c "$sha_path"
+          (cd "$(dirname "$zip_path")" && shasum -a 256 -c "$(basename "$sha_path")")
           extract_dir="$RUNNER_TEMP/unified-macos-package"
           rm -rf "$extract_dir"
           mkdir -p "$extract_dir"
@@ -160,7 +161,6 @@ jobs:
             echo "Extracted package is missing FramePlayer.Avalonia" >&2
             exit 1
           fi
-          chmod +x "$executable_path"
           if [[ ! -x "$executable_path" ]]; then
             ls -l "$executable_path"
             echo "Extracted FramePlayer.Avalonia is not executable" >&2

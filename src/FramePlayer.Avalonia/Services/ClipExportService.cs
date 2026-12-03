@@ -159,13 +159,14 @@ namespace FramePlayer.Services
         public async Task<ClipExportResult> ExportAsync(ClipExportRequest request, CancellationToken cancellationToken = default(CancellationToken))
         {
             var plan = CreatePlan(request);
-            return await _hostClient.ExportClipAsync(plan, cancellationToken).ConfigureAwait(false);
+            return await _hostClient.ExportClipAsync(plan, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 
-        public static async Task<ClipExportResult> ExportPlanAsync(ClipExportPlan plan, CancellationToken cancellationToken = default(CancellationToken))
+        public static async Task<ClipExportResult> ExportPlanAsync(ClipExportPlan plan, bool overwriteExisting = false,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(plan);
-            return await new ExportHostClient().ExportClipAsync(plan, cancellationToken).ConfigureAwait(false);
+            return await new ExportHostClient().ExportClipAsync(plan, overwriteExisting, cancellationToken).ConfigureAwait(false);
         }
     }
 }

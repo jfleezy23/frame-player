@@ -11,7 +11,8 @@ namespace FramePlayer.Services
     {
         public static Task<CompareSideBySideExportResult> ExportAsync(
             CompareSideBySideExportPlan plan,
-            CancellationToken cancellationToken = default(CancellationToken))
+            ExportOutputOptions outputOptions = default,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(plan);
 
@@ -27,6 +28,7 @@ namespace FramePlayer.Services
                         plan.OutputWidth,
                         plan.OutputHeight,
                         plan.SelectedAudioHasStream,
+                        outputOptions,
                         cancellationToken);
 
                     var message = outcome.Message;

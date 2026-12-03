@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-FFMPEG_TAG="n8.1.2"
-FFMPEG_COMMIT="38b88335f99e76ed89ff3c93f877fdefce736c13"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+FFMPEG_TAG="n8.1.4"
+FFMPEG_COMMIT="b591b1fc0f69af869a2462963b96ef8aeeb456b6"
 X264_COMMIT="0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee"
 MACOS_DEPLOYMENT_TARGET="13.0"
-WORK_ROOT="${WORK_ROOT:-/tmp/frameplayer-ffmpeg-macos-8.1.2-source-build}"
-RUNTIME_DIR="${RUNTIME_DIR:-$ROOT_DIR/Runtime/macos/osx-arm64/ffmpeg}"
+WORK_ROOT="${WORK_ROOT:-/tmp/frameplayer-ffmpeg-macos-8.1.4-source-build}"
+RUNTIME_DIR="${RUNTIME_DIR:-$WORK_ROOT/candidate}"
 JOBS="${JOBS:-$(sysctl -n hw.logicalcpu)}"
 
 export MACOSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET"
@@ -25,11 +25,26 @@ case "$WORK_ROOT" in
   *) ;;
 esac
 
-runtime_parent="$(cd "$(dirname "$RUNTIME_DIR")" && pwd)"
-if [[ "$runtime_parent" != "$ROOT_DIR/Runtime/macos/osx-arm64" && "$runtime_parent" != "$WORK_ROOT"* ]]; then
+mkdir -p "$WORK_ROOT"
+WORK_ROOT="$(cd "$WORK_ROOT" && pwd -P)"
+if [[ "$WORK_ROOT" == / || "$WORK_ROOT" == "$ROOT_DIR" ]]; then
+  echo "Refusing unsafe resolved FFmpeg work root: '$WORK_ROOT'." >&2
+  exit 2
+fi
+
+while [[ "$RUNTIME_DIR" == */ && "$RUNTIME_DIR" != / ]]; do
+  RUNTIME_DIR="${RUNTIME_DIR%/}"
+done
+runtime_parent="$(cd "$(dirname "$RUNTIME_DIR")" && pwd -P)"
+runtime_leaf="${RUNTIME_DIR##*/}"
+if [[ -z "$runtime_leaf" || "$runtime_leaf" == . || "$runtime_leaf" == .. ||
+      -L "$RUNTIME_DIR" ||
+      ( "$runtime_parent" != "$ROOT_DIR/Runtime/macos/osx-arm64" &&
+        "$runtime_parent" != "$WORK_ROOT" && "$runtime_parent" != "$WORK_ROOT/"* ) ]]; then
   echo "Refusing to stage FFmpeg outside the repository macOS runtime or the task work root: '$RUNTIME_DIR'." >&2
   exit 2
 fi
+RUNTIME_DIR="$runtime_parent/$runtime_leaf"
 
 for tool in clang git install_name_tool make otool shasum; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -46,8 +61,6 @@ X264_BUILD_DIR="$WORK_ROOT/build-x264-osx-arm64"
 X264_INSTALL_DIR="$WORK_ROOT/install-x264-osx-arm64"
 PKG_CONFIG_WRAPPER="$WORK_ROOT/pkg-config-x264"
 STAGING_DIR="$WORK_ROOT/runtime-osx-arm64-$FFMPEG_TAG"
-
-mkdir -p "$WORK_ROOT"
 
 if [[ ! -d "$FFMPEG_SOURCE_DIR/.git" ]]; then
   git clone --branch "$FFMPEG_TAG" --depth 1 https://git.ffmpeg.org/ffmpeg.git "$FFMPEG_SOURCE_DIR"

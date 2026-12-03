@@ -14,7 +14,7 @@ For local development:
 Use `.\scripts\Package-UnifiedWindows.ps1` to publish the Windows target of the universal application after its runtime inputs are staged.
 
 The runtime is pinned through `Runtime\runtime-manifest.json`.
-The Windows source-build entrypoints and active restore manifests target FFmpeg 8.1.2.
+The source-build entrypoints in this candidate branch target FFmpeg 8.1.4. The active restore manifests remain on 8.1.2 until both platforms' 8.1.4 runtimes have been built, verified, and promoted together.
 `scripts\Ensure-DevRuntime.ps1` restores `Runtime\ffmpeg\` from the local candidate folder or local runtime archive before attempting any download fallback.
 Packaged Windows builds must include `libwinpthread-1.dll` beside the FFmpeg DLLs and `FramePlayer.Avalonia.exe`.
 The separate export runtime is pinned through `Runtime\export-runtime-manifest.json` and restored to `Runtime\ffmpeg-export\`.
@@ -31,5 +31,5 @@ The local source-build workflow and produced archive path are documented in `doc
 This runtime also requires `libwinpthread-1.dll`, which is staged beside the FFmpeg DLLs and validated through the manifest.
 The export runtime is staged separately so export/probe work can run in a secondary headless host without touching the primary playback DLL set.
 The export runtime restores only from its own source-built candidate or pinned archive. The distinct export-tools bundle is never used as a runtime seed because its binaries have separate build provenance and hashes.
-The dedicated `Build-FFmpeg-ExportRuntime-8.1.ps1` script stages a lean local candidate under `Runtime\ffmpeg-export-8.1.2-candidate\` when you want to validate the smaller no-program runtime directly.
+The dedicated `Build-FFmpeg-ExportRuntime-8.1.ps1` script stages a lean local candidate under `Runtime\ffmpeg-export-8.1.4-candidate\` when you want to validate the smaller no-program runtime directly. Use a separate test checkout and manifests derived from the candidate archive and library hashes. The active 8.1.2 manifests cannot validate these bytes.
 Use `scripts\Build-RustFfmpegProbe.ps1` on Windows or `scripts/Build-RustFfmpegProbe.sh` on macOS to stage the Rust FFmpeg native library for packaging the corresponding universal-app target.

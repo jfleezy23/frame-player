@@ -168,7 +168,8 @@ namespace FramePlayer.Diagnostics
             return new ExportHostResponse
             {
                 Operation = ExportHostClient.AudioInsertionOperation,
-                AudioInsertionResult = await NativeAudioInsertionService.InsertAsync(request.AudioInsertionPlan, cancellationToken).ConfigureAwait(false)
+                AudioInsertionResult = await NativeAudioInsertionService.InsertAsync(request.AudioInsertionPlan,
+                    request.OutputOptions, cancellationToken).ConfigureAwait(false)
             };
         }
 
@@ -184,7 +185,8 @@ namespace FramePlayer.Diagnostics
             return new ExportHostResponse
             {
                 Operation = ExportHostClient.ClipExportOperation,
-                ClipExportResult = await NativeClipExportService.ExportAsync(request.ClipExportPlan, cancellationToken).ConfigureAwait(false)
+                ClipExportResult = await NativeClipExportService.ExportAsync(request.ClipExportPlan,
+                    request.OutputOptions, cancellationToken).ConfigureAwait(false)
             };
         }
 
@@ -202,7 +204,7 @@ namespace FramePlayer.Diagnostics
                 Operation = ExportHostClient.CompareExportOperation,
                 CompareSideBySideExportResult = await NativeCompareSideBySideExportService.ExportAsync(
                     request.CompareSideBySideExportPlan,
-                    cancellationToken).ConfigureAwait(false)
+                    request.OutputOptions, cancellationToken).ConfigureAwait(false)
             };
         }
 

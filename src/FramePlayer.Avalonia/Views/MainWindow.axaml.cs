@@ -40,6 +40,7 @@ namespace FramePlayer.Avalonia.Views
         private readonly DiagnosticLogService _diagnosticLogService;
         private readonly IVideoReviewEngine _primaryEngine;
         private IVideoReviewEngine? _compareEngine;
+        private string? _compareSyncStatus;
         private DecodedFrameBuffer? _primaryFrameBuffer;
         private DecodedFrameBuffer? _compareFrameBuffer;
         private WriteableBitmap? _primaryReusableBitmap;
@@ -394,8 +395,14 @@ namespace FramePlayer.Avalonia.Views
                 {
                     await engine.OpenAsync(filePath, CancellationToken.None);
                     if (Volatile.Read(ref _isClosed) != 0 ||
-                        !IsPaneTransportIntentCurrent(pane, transportIntentGeneration) ||
                         !ReferenceEquals(engine, TryGetExistingEngine(pane)))
+                    {
+                        return;
+                    }
+
+                    _compareSyncStatus = null;
+                    UpdateCompareStatus();
+                    if (!IsPaneTransportIntentCurrent(pane, transportIntentGeneration))
                     {
                         return;
                     }
@@ -426,22 +433,24 @@ namespace FramePlayer.Avalonia.Views
                     UpdateCompareOptionState();
                     SetPaneState(pane, "Ready");
                     await RefreshMasterTransportReadoutForPaneOperationAsync(
-                            pane,
-                            engine,
-                            transportIntentGeneration,
-                            refreshPlaybackState: true,
-                            refreshWhenPaneIsNotMaster: true)
-                        .ConfigureAwait(false);
+                        pane,
+                        engine,
+                        transportIntentGeneration,
+                        refreshPlaybackState: true,
+                        refreshWhenPaneIsNotMaster: true);
                 }
                 catch (Exception ex)
                 {
                     if (Volatile.Read(ref _isClosed) == 0 &&
-                        IsPaneTransportIntentCurrent(pane, transportIntentGeneration) &&
                         ReferenceEquals(engine, TryGetExistingEngine(pane)))
                     {
-                        SetPaneState(pane, "Open failed");
-                        PlaybackStateTextBlock.Text = "Open failed";
-                        CacheStatusTextBlock.Text = ex.Message;
+                        UpdateCompareStatus();
+                        if (IsPaneTransportIntentCurrent(pane, transportIntentGeneration))
+                        {
+                            SetPaneState(pane, "Open failed");
+                            PlaybackStateTextBlock.Text = "Open failed";
+                            CacheStatusTextBlock.Text = ex.Message;
+                        }
                     }
                 }
             }
@@ -578,7 +587,7 @@ namespace FramePlayer.Avalonia.Views
             }
 
             var compareEngine = _compareEngine;
-            return compareEngine != null && compareEngine.IsMediaOpen
+            return _isCompareModeSelected && compareEngine?.IsMediaOpen == true
                 ? compareEngine.MediaInfo.Duration
                 : TimeSpan.Zero;
         }
@@ -901,6 +910,7 @@ namespace FramePlayer.Avalonia.Views
                     return;
                 }
 
+                _compareSyncStatus = null;
                 await _primaryEngine.CloseAsync();
                 if (_compareEngine != null)
                 {
@@ -1972,26 +1982,36 @@ namespace FramePlayer.Avalonia.Views
             bool refreshPlaybackState = true,
             bool preferPresentedFrame = true)
         {
-            if (!_primaryEngine.IsMediaOpen)
-            {
-                return;
-            }
-
-            var masterPane = GetMasterTransportPane();
-            var masterEngine = TryGetExistingEngine(masterPane);
-            if (masterEngine == null || !masterEngine.IsMediaOpen)
-            {
-                return;
-            }
-
-            var duration = GetMasterTransportDuration();
-            var durationSeconds = Math.Max(1d, duration.TotalSeconds);
-            var durationText = FormatTime(duration);
             var wasUpdatingSliders = _isUpdatingSliders;
             _isUpdatingSliders = true;
             try
             {
                 ApplyMasterTransportDuration();
+                var masterPane = GetMasterTransportPane();
+                var masterEngine = TryGetExistingEngine(masterPane);
+                if (masterEngine?.IsMediaOpen != true)
+                {
+                    PositionSlider.Value = 0d;
+                    CurrentPositionTextBlock.Text = FormatTime(TimeSpan.Zero);
+                    CurrentFrameTextBlock.Text = "Frame --";
+                    TimecodeTextBlock.Text = "--:--:--.--- / --:--:--.---";
+                    FrameNumberTextBox.Text = string.Empty;
+                    if (refreshPlaybackState)
+                    {
+                        // The right pane can play while visible without owning the shared timeline.
+                        UpdateMainPlayPauseVisual();
+                        var focusedEngine = TryGetExistingEngine(GetFocusedPane());
+                        PlaybackStateTextBlock.Text = focusedEngine?.IsMediaOpen == true
+                            ? (ShouldShowMainPauseAction() ? "Playing" : "Paused")
+                            : "A/V playback + frame review";
+                    }
+
+                    return;
+                }
+
+                var duration = GetMasterTransportDuration();
+                var durationSeconds = Math.Max(1d, duration.TotalSeconds);
+                var durationText = FormatTime(duration);
                 var frameBuffer = masterPane == Pane.Compare
                     ? _compareFrameBuffer
                     : _primaryFrameBuffer;
@@ -3527,6 +3547,12 @@ namespace FramePlayer.Avalonia.Views
 
             var compareModeTransitionGeneration = Interlocked.Increment(
                 ref _compareModeTransitionGeneration);
+            // A queued shared target belongs to the transport mode it was queued in.
+            lock (_sliderScrubStateLock)
+            {
+                _hasPendingSliderScrubTarget = false;
+            }
+            _sliderScrubTimer.Stop();
             _isCompareModeSelected = CompareModeCheckBox.IsChecked == true;
             _isAllPaneTransportSelected = _isCompareModeSelected;
             if (_isCompareModeSelected)
@@ -3573,6 +3599,7 @@ namespace FramePlayer.Avalonia.Views
             CompareToolbarBorder.IsVisible = true;
             SynchronizeCompareLoopPlaybackState();
             UpdatePaneSelectionVisuals();
+            RefreshAllPaneMasterTransportReadout();
             UpdateCompareOptionState();
             UpdateLoopUi();
             UpdateCacheStatusFromEngine();
@@ -3588,6 +3615,7 @@ namespace FramePlayer.Avalonia.Views
             ComparePaneFooterBorder.IsVisible = false;
             CompareToolbarBorder.IsVisible = false;
             UpdatePaneSelectionVisuals();
+            RefreshAllPaneMasterTransportReadout();
             UpdateCompareOptionState();
             UpdateLoopUi();
             UpdateCacheStatusFromEngine();
@@ -3675,7 +3703,20 @@ namespace FramePlayer.Avalonia.Views
                 IsLinkedPaneZoomEnabled
                     ? "Zoom changes are mirrored between compare panes."
                     : "Zoom changes stay on the focused pane.");
+            UpdateCompareStatus();
             UpdateCommandStates();
+        }
+
+        private void UpdateCompareStatus()
+        {
+            if (!_primaryEngine.IsMediaOpen || _compareEngine?.IsMediaOpen != true)
+            {
+                _compareSyncStatus = null;
+                CompareStatusTextBlock.Text = "Compare: Load two videos to begin | Last sync: none";
+                return;
+            }
+
+            CompareStatusTextBlock.Text = _compareSyncStatus ?? "Compare: Both videos loaded | Last sync: none";
         }
 
         private void UpdateCommandStates()
@@ -3889,27 +3930,15 @@ namespace FramePlayer.Avalonia.Views
 
         private async void AlignRightToLeftButton_Click(object? sender, RoutedEventArgs e)
         {
-            if (_compareEngine == null || !_primaryEngine.IsMediaOpen || !_compareEngine.IsMediaOpen)
-            {
-                return;
-            }
-
-            CancelQueuedSliderScrubs();
-            var alignmentTask =
-                AlignPaneToPaneAsync(Pane.Primary, Pane.Compare);
-            var alignmentGeneration =
-                Volatile.Read(ref _allPaneTransportIntentGeneration);
-            var alignmentSucceeded = await alignmentTask;
-            if (Volatile.Read(ref _allPaneTransportIntentGeneration) ==
-                alignmentGeneration)
-            {
-                CompareStatusTextBlock.Text = alignmentSucceeded
-                    ? "Compare: synced right to left"
-                    : "Compare: synchronization failed; playback paused";
-            }
+            await AlignCompareToolbarAsync(Pane.Primary, Pane.Compare, "Compare: synced right to left");
         }
 
         private async void AlignLeftToRightButton_Click(object? sender, RoutedEventArgs e)
+        {
+            await AlignCompareToolbarAsync(Pane.Compare, Pane.Primary, "Compare: synced left to right");
+        }
+
+        private async Task AlignCompareToolbarAsync(Pane sourcePane, Pane targetPane, string completeStatus)
         {
             if (_compareEngine == null || !_primaryEngine.IsMediaOpen || !_compareEngine.IsMediaOpen)
             {
@@ -3917,17 +3946,22 @@ namespace FramePlayer.Avalonia.Views
             }
 
             CancelQueuedSliderScrubs();
-            var alignmentTask =
-                AlignPaneToPaneAsync(Pane.Compare, Pane.Primary);
-            var alignmentGeneration =
-                Volatile.Read(ref _allPaneTransportIntentGeneration);
+            var alignmentTask = AlignPaneToPaneAsync(sourcePane, targetPane);
+            var alignmentGeneration = Volatile.Read(ref _allPaneTransportIntentGeneration);
+            var primaryIntent = Volatile.Read(ref _primaryPaneTransportIntentGeneration);
+            var compareIntent = Volatile.Read(ref _comparePaneTransportIntentGeneration);
+            var compareModeGeneration = Volatile.Read(ref _compareModeTransitionGeneration);
             var alignmentSucceeded = await alignmentTask;
-            if (Volatile.Read(ref _allPaneTransportIntentGeneration) ==
-                alignmentGeneration)
+            if (Volatile.Read(ref _isClosed) == 0 &&
+                Volatile.Read(ref _allPaneTransportIntentGeneration) == alignmentGeneration &&
+                Volatile.Read(ref _compareModeTransitionGeneration) == compareModeGeneration &&
+                IsPaneTransportIntentCurrent(Pane.Primary, primaryIntent) &&
+                IsPaneTransportIntentCurrent(Pane.Compare, compareIntent))
             {
-                CompareStatusTextBlock.Text = alignmentSucceeded
-                    ? "Compare: synced left to right"
+                _compareSyncStatus = alignmentSucceeded
+                    ? completeStatus
                     : "Compare: synchronization failed; playback paused";
+                UpdateCompareStatus();
             }
         }
 
@@ -5260,9 +5294,16 @@ namespace FramePlayer.Avalonia.Views
                 }
 
                 if (!_synchronizedFramePresentationQueued &&
-                    _pendingSynchronizedPrimaryFrame != null &&
-                    _pendingSynchronizedCompareFrame != null)
+                    _pendingSynchronizedPrimaryFrame is { } primary &&
+                    _pendingSynchronizedCompareFrame is { } compare)
                 {
+                    // Make room for a matching arrival before the dispatcher sees the pair.
+                    // Otherwise the lagging slot discards its own catch-up frame.
+                    if (TryDiscardMismatchedSynchronizedFrameBeforePresentationLocked(primary, compare))
+                    {
+                        return true;
+                    }
+
                     _synchronizedFramePresentationQueued = true;
                     generation = _synchronizedFramePresentationGeneration;
                     shouldPost = true;
@@ -5421,7 +5462,46 @@ namespace FramePlayer.Avalonia.Views
                 return (primary, compare);
             }
 
-            if (IsFrameDescriptorEarlier(primary.Descriptor, compare.Descriptor))
+            DiscardSynchronizedFrameLocked(IsFrameDescriptorEarlier(primary.Descriptor, compare.Descriptor), primary, compare);
+            return (null, null);
+        }
+
+        private bool TryDiscardMismatchedSynchronizedFrameBeforePresentationLocked(
+            DecodedFrameBuffer primary, DecodedFrameBuffer compare)
+        {
+            // The dispatcher must settle an explicit alignment or capture a new offset.
+            if (_synchronizedFrameAlignmentSourceDescriptor != null ||
+                _captureSynchronizedFramePresentationTimeOffset)
+            {
+                return false;
+            }
+
+            bool discardPrimary;
+            if (RequiresExactFrameIdentity(primary.Descriptor, compare.Descriptor))
+            {
+                if (HaveMatchingFrameIdentity(primary.Descriptor, compare.Descriptor))
+                {
+                    return false;
+                }
+                discardPrimary = IsFrameDescriptorEarlier(primary.Descriptor, compare.Descriptor);
+            }
+            else
+            {
+                var delta = GetSynchronizedPresentationDelta(primary, compare);
+                if (delta.Duration() <= GetSynchronizedFramePresentationTolerance())
+                {
+                    return false;
+                }
+                discardPrimary = delta < TimeSpan.Zero;
+            }
+
+            DiscardSynchronizedFrameLocked(discardPrimary, primary, compare);
+            return true;
+        }
+
+        private void DiscardSynchronizedFrameLocked(bool discardPrimary, DecodedFrameBuffer primary, DecodedFrameBuffer compare)
+        {
+            if (discardPrimary)
             {
                 _pendingSynchronizedPrimaryFrame = null;
                 primary.Dispose();
@@ -5431,8 +5511,6 @@ namespace FramePlayer.Avalonia.Views
                 _pendingSynchronizedCompareFrame = null;
                 compare.Dispose();
             }
-
-            return (null, null);
         }
 
         private static bool HaveMatchingFrameIdentity(
@@ -5490,10 +5568,7 @@ namespace FramePlayer.Avalonia.Views
                 _captureSynchronizedFramePresentationTimeOffset = false;
             }
 
-            var delta =
-                primary.Descriptor.PresentationTime -
-                compare.Descriptor.PresentationTime -
-                _synchronizedFramePresentationTimeOffset;
+            var delta = GetSynchronizedPresentationDelta(primary, compare);
             if (delta.Duration() <= tolerance)
             {
                 _pendingSynchronizedPrimaryFrame = null;
@@ -5501,19 +5576,13 @@ namespace FramePlayer.Avalonia.Views
                 return (primary, compare);
             }
 
-            if (delta < TimeSpan.Zero)
-            {
-                _pendingSynchronizedPrimaryFrame = null;
-                primary.Dispose();
-            }
-            else
-            {
-                _pendingSynchronizedCompareFrame = null;
-                compare.Dispose();
-            }
-
+            DiscardSynchronizedFrameLocked(delta < TimeSpan.Zero, primary, compare);
             return (null, null);
         }
+
+        private TimeSpan GetSynchronizedPresentationDelta(DecodedFrameBuffer primary, DecodedFrameBuffer compare) =>
+            primary.Descriptor.PresentationTime - compare.Descriptor.PresentationTime -
+            _synchronizedFramePresentationTimeOffset;
 
         private bool TrySetSynchronizedPaneBitmaps(
             DecodedFrameBuffer primaryFrameBuffer,
@@ -5873,7 +5942,8 @@ namespace FramePlayer.Avalonia.Views
             ComparePanePlayPausePauseIcon.IsVisible = state.IsPlaying;
             ApplyMasterTransportDuration();
 
-            if (ShouldApplyPaneStateToMasterTransport(Pane.Compare))
+            if (ShouldApplyPaneStateToMasterTransport(Pane.Compare) ||
+                (state.IsMediaOpen && !_primaryEngine.IsMediaOpen && GetFocusedPane() == Pane.Compare))
             {
                 UpdateMainPlayPauseVisual();
                 PlaybackStateTextBlock.Text = FormatPlaybackState(state);
@@ -7191,6 +7261,7 @@ namespace FramePlayer.Avalonia.Views
                 }
             }
 
+            var overwriteExisting = string.IsNullOrWhiteSpace(outputPath) && File.Exists(resolvedOutputPath);
             try
             {
                 await engine.PauseAsync().ConfigureAwait(false);
@@ -7206,7 +7277,7 @@ namespace FramePlayer.Avalonia.Views
                     ffmpegEngine,
                     BuildPaneViewport(pane, engine.MediaInfo));
                 var plan = ClipExportService.CreatePlan(request);
-                var result = await ClipExportService.ExportPlanAsync(plan, CancellationToken.None).ConfigureAwait(false);
+                var result = await ClipExportService.ExportPlanAsync(plan, overwriteExisting).ConfigureAwait(false);
                 await SetStatusMessageAsync(result.Succeeded
                     ? "Clip export completed: " + Path.GetFileName(result.Plan.OutputFilePath)
                     : "Clip export failed: " + result.Message).ConfigureAwait(false);
@@ -7270,6 +7341,7 @@ namespace FramePlayer.Avalonia.Views
                 }
             }
 
+            var overwriteExisting = string.IsNullOrWhiteSpace(outputPath) && File.Exists(resolvedOutputPath);
             try
             {
                 await primaryEngine.PauseAsync().ConfigureAwait(false);
@@ -7290,7 +7362,7 @@ namespace FramePlayer.Avalonia.Views
                     CompareEngine = compareEngine
                 };
                 var plan = CompareSideBySideExportService.CreatePlan(request);
-                var result = await CompareSideBySideExportService.ExportPlanAsync(plan, CancellationToken.None).ConfigureAwait(false);
+                var result = await CompareSideBySideExportService.ExportPlanAsync(plan, overwriteExisting).ConfigureAwait(false);
                 await SetStatusMessageAsync(result.Succeeded
                     ? "Side-by-side compare export completed: " + Path.GetFileName(result.Plan.OutputFilePath)
                     : "Side-by-side compare export failed: " + result.Message).ConfigureAwait(false);
@@ -7580,10 +7652,13 @@ namespace FramePlayer.Avalonia.Views
                 return null;
             }
 
-            return await ReplaceAudioTrackAsync(replacementAudioPath, outputPath);
+            return await ReplaceAudioTrackCoreAsync(replacementAudioPath, outputPath, File.Exists(outputPath));
         }
 
-        private async Task<AudioInsertionResult?> ReplaceAudioTrackAsync(string replacementAudioFilePath, string outputPath)
+        private Task<AudioInsertionResult?> ReplaceAudioTrackAsync(string replacementAudioFilePath, string outputPath)
+            => ReplaceAudioTrackCoreAsync(replacementAudioFilePath, outputPath, overwriteExisting: false);
+
+        private async Task<AudioInsertionResult?> ReplaceAudioTrackCoreAsync(string replacementAudioFilePath, string outputPath, bool overwriteExisting)
         {
             var ffmpegEngine = _primaryEngine as FfmpegReviewEngine;
             if (ffmpegEngine == null || !_primaryEngine.IsMediaOpen)
@@ -7603,7 +7678,7 @@ namespace FramePlayer.Avalonia.Views
                     PanePrimaryLabel,
                     BuildReviewSessionSnapshot(Pane.Primary, _primaryEngine));
                 var plan = AudioInsertionService.CreatePlan(request);
-                var result = await AudioInsertionService.InsertPlanAsync(plan, CancellationToken.None).ConfigureAwait(false);
+                var result = await AudioInsertionService.InsertPlanAsync(plan, overwriteExisting).ConfigureAwait(false);
                 await SetStatusMessageAsync(result.Succeeded
                     ? "Audio track replaced: " + Path.GetFileName(result.Plan.OutputFilePath)
                     : "Audio insertion failed: " + result.Message).ConfigureAwait(false);
@@ -7981,6 +8056,8 @@ namespace FramePlayer.Avalonia.Views
             {
                 Title = title,
                 SuggestedFileName = suggestedFileName,
+                DefaultExtension = Path.GetExtension(suggestedFileName).TrimStart('.'),
+                ShowOverwritePrompt = true,
                 FileTypeChoices = new[]
                 {
                     new FilePickerFileType(fileTypeName)

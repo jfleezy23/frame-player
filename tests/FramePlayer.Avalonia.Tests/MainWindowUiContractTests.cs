@@ -523,6 +523,246 @@ namespace FramePlayer.Avalonia.Tests
         }
 
         [Fact]
+        public void CompareStatus_TracksWhetherBothClipsAreLoaded()
+        {
+            _fixture.Run(() =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var left = new TestVideoReviewEngine { IsMediaOpen = true };
+                    var right = new TestVideoReviewEngine();
+                    SetPrivateField(window, "_primaryEngine", left);
+                    SetPrivateField(window, "_compareEngine", right);
+                    RequireControl<CheckBox>(window, "CompareModeCheckBox").IsChecked = true;
+                    var status = RequireControl<TextBlock>(window, "CompareStatusTextBlock");
+                    Assert.Equal("Compare: Load two videos to begin | Last sync: none", status.Text);
+
+                    right.IsMediaOpen = true;
+                    InvokePrivate(window, "UpdateCompareOptionState");
+                    Assert.Equal("Compare: Both videos loaded | Last sync: none", status.Text);
+
+                    left.IsMediaOpen = false;
+                    InvokePrivate(window, "UpdateCompareOptionState");
+                    Assert.Equal("Compare: Load two videos to begin | Last sync: none", status.Text);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void CompareMode_DisableImmediatelyShowsThePrimaryTimelineWithoutSeeking(bool primaryPlaying)
+        {
+            _fixture.Run(() =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var left = new TestVideoReviewEngine
+                    {
+                        IsMediaOpen = true,
+                        IsPlaying = primaryPlaying,
+                        MediaInfo = CreateMediaInfo("left.mp4", TimeSpan.FromSeconds(5))
+                    };
+                    var right = new TestVideoReviewEngine
+                    {
+                        IsMediaOpen = true,
+                        MediaInfo = CreateMediaInfo("right.mp4", TimeSpan.FromSeconds(20))
+                    };
+                    SetPrivateField(window, "_primaryEngine", left);
+                    SetPrivateField(window, "_compareEngine", right);
+                    var compare = RequireControl<CheckBox>(window, "CompareModeCheckBox");
+                    compare.IsChecked = true;
+                    using var leftFrame = CreateFrameBuffer(8, 4, TimeSpan.FromMilliseconds(500));
+                    using var rightFrame = CreateFrameBuffer(8, 4, TimeSpan.FromSeconds(15));
+                    InvokePrivate(window, "SetPaneBitmap", ParsePane("Primary"), leftFrame);
+                    InvokePrivate(window, "SetPaneBitmap", ParsePane("Compare"), rightFrame);
+                    InvokePrivate(window, "RefreshAllPaneMasterTransportReadout", true, true);
+                    var timecode = RequireControl<TextBlock>(window, "TimecodeTextBlock");
+                    var slider = RequireControl<Slider>(window, "PositionSlider");
+                    Assert.Equal("00:00:15.000 / 00:00:20.000", timecode.Text);
+
+                    compare.IsChecked = false;
+
+                    Assert.Equal("00:00:00.500 / 00:00:05.000", timecode.Text);
+                    Assert.Equal(5d, slider.Maximum);
+                    Assert.Equal(0.5d, slider.Value);
+                    Assert.Equal(primaryPlaying ? "Playing" : "Paused",
+                        RequireControl<TextBlock>(window, "PlaybackStateTextBlock").Text);
+                    Assert.Equal(0, left.SeekToTimeCallCount);
+                    Assert.Equal(0, left.SeekToFrameCallCount);
+                    Assert.Equal(0, left.PauseCallCount);
+                    Assert.Equal(primaryPlaying, left.IsPlaying);
+                    if (!primaryPlaying)
+                    {
+                        compare.IsChecked = true;
+                        Assert.Equal("00:00:15.000 / 00:00:20.000", timecode.Text);
+                        Assert.Equal(20d, slider.Maximum);
+                        Assert.Equal(0, left.SeekToTimeCallCount);
+                    }
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Fact]
+        public void CompareMode_DisableDiscardsPendingSharedScrubWithoutSeekingPrimary()
+        {
+            _fixture.Run(() =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var left = new TestVideoReviewEngine
+                    {
+                        IsMediaOpen = true,
+                        MediaInfo = CreateMediaInfo("left.mp4", TimeSpan.FromSeconds(5))
+                    };
+                    var right = new TestVideoReviewEngine
+                    {
+                        IsMediaOpen = true,
+                        MediaInfo = CreateMediaInfo("right.mp4", TimeSpan.FromSeconds(20))
+                    };
+                    SetPrivateField(window, "_primaryEngine", left);
+                    SetPrivateField(window, "_compareEngine", right);
+                    var compare = RequireControl<CheckBox>(window, "CompareModeCheckBox");
+                    compare.IsChecked = true;
+                    InvokePrivate(window, "QueueSliderScrub", TimeSpan.FromSeconds(3));
+                    Assert.True(GetPrivateField<bool>(window, "_hasPendingSliderScrubTarget"));
+
+                    compare.IsChecked = false;
+                    InvokePrivate(window, "SliderScrubTimer_Tick", null!, EventArgs.Empty);
+
+                    Assert.False(GetPrivateField<bool>(window, "_hasPendingSliderScrubTarget"));
+                    Assert.Equal(0, left.SeekToTimeCallCount);
+                    Assert.Equal(0, right.SeekToTimeCallCount);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Fact]
+        public async Task CompareMode_RightOnlyPlaybackStatusTracksPlayPauseAndClearsOnExit()
+        {
+            await _fixture.RunAsync(async () =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var right = new TestVideoReviewEngine
+                    {
+                        MediaInfo = CreateMediaInfo("right.mp4", TimeSpan.FromSeconds(20))
+                    };
+                    var left = new TestVideoReviewEngine();
+                    SetPrivateField(window, "_primaryEngine", left);
+                    SetPrivateField(window, "_compareEngine", right);
+                    var compare = RequireControl<CheckBox>(window, "CompareModeCheckBox");
+                    var playback = RequireControl<TextBlock>(window, "PlaybackStateTextBlock");
+                    compare.IsChecked = true;
+
+                    await (Task)InvokePrivate(window, "OpenPathAsync", "/tmp/right.mp4", ParsePane("Compare"));
+
+                    Assert.Equal("Paused", playback.Text);
+                    var playMenu = RequireControl<MenuItem>(window, "PlayPauseMenuItem");
+                    void ApplyRightEngineState()
+                    {
+                        InvokePrivate(window, "CompareEngine_StateChanged", right,
+                            new VideoReviewEngineStateChangedEventArgs(
+                                right.IsMediaOpen, right.IsPlaying, right.CurrentFilePath,
+                                right.LastErrorMessage, right.MediaInfo, right.Position));
+                        Dispatcher.UIThread.RunJobs();
+                    }
+
+                    await InvokePrivateTask(window, "TogglePlaybackAsync", Type.EmptyTypes);
+                    ApplyRightEngineState();
+                    Assert.Equal("Playing", playback.Text);
+                    Assert.Equal("Pause", playMenu.Header);
+                    Assert.Equal(1, right.PlayCallCount);
+                    Assert.Equal(0, left.PlayCallCount);
+
+                    await InvokePrivateTask(window, "TogglePlaybackAsync", Type.EmptyTypes);
+                    ApplyRightEngineState();
+                    Assert.Equal("Paused", playback.Text);
+                    Assert.Equal("Play", playMenu.Header);
+                    Assert.Equal(1, right.PauseCallCount);
+                    Assert.Equal(0, left.PauseCallCount);
+
+                    compare.IsChecked = false;
+
+                    Assert.Equal("A/V playback + frame review", playback.Text);
+                    Assert.Equal("--:--:--.--- / --:--:--.---",
+                        RequireControl<TextBlock>(window, "TimecodeTextBlock").Text);
+                    Assert.Equal("Frame --", RequireControl<TextBlock>(window, "CurrentFrameTextBlock").Text);
+                    Assert.Equal(0d, RequireControl<Slider>(window, "PositionSlider").Value);
+                    Assert.False(RequireControl<Button>(window, "PlayPauseButton").IsEnabled);
+
+                    compare.IsChecked = true;
+                    InvokePrivate(window, "SelectPane", ParsePane("Compare"));
+                    await InvokePrivateTask(window, "CloseVideosAsync", Type.EmptyTypes);
+                    ApplyRightEngineState();
+                    Assert.Equal("A/V playback + frame review", playback.Text);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Fact]
+        public void CompareMode_DisableClearsMasterDurationWhenOnlyTheRightClipIsLoaded()
+        {
+            _fixture.Run(() =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var left = new TestVideoReviewEngine();
+                    var right = new TestVideoReviewEngine
+                    {
+                        IsMediaOpen = true,
+                        MediaInfo = CreateMediaInfo("right.mp4", TimeSpan.FromSeconds(20))
+                    };
+                    SetPrivateField(window, "_primaryEngine", left);
+                    SetPrivateField(window, "_compareEngine", right);
+                    var compare = RequireControl<CheckBox>(window, "CompareModeCheckBox");
+                    var duration = RequireControl<TextBlock>(window, "DurationTextBlock");
+                    var slider = RequireControl<Slider>(window, "PositionSlider");
+                    compare.IsChecked = true;
+                    Assert.Equal("00:00:20.000", duration.Text);
+                    Assert.Equal(20d, slider.Maximum);
+
+                    compare.IsChecked = false;
+
+                    Assert.Equal("00:00:00.000", duration.Text);
+                    Assert.Equal(1d, slider.Maximum);
+                    // A later state event from the hidden clip must not restore its duration.
+                    InvokePrivate(window, "ApplyMasterTransportDuration");
+                    Assert.Equal("00:00:00.000", duration.Text);
+                    compare.IsChecked = true;
+                    Assert.Equal("00:00:20.000", duration.Text);
+                    Assert.Equal(0, left.SeekToTimeCallCount);
+                    Assert.Equal(0, right.SeekToTimeCallCount);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Fact]
         public void CompareFramePresented_WhenCompareHidden_DoesNotReplaceCompareBitmap()
         {
             MainWindow? window = null;
@@ -1982,6 +2222,7 @@ namespace FramePlayer.Avalonia.Tests
                         await Task.Delay(TimeSpan.FromMilliseconds(10));
                     }
 
+                    InvokePrivate(window, "UpdateCompareOptionState");
                     Assert.Equal(
                         expectedStatus,
                         RequireControl<TextBlock>(
@@ -4158,6 +4399,67 @@ namespace FramePlayer.Avalonia.Tests
 
                     Assert.Null(GetPrivateField<DecodedFrameBuffer>(window, "_primaryFrameBuffer"));
                     Assert.Null(RequireControl<Image>(window, "CustomVideoSurface").Source);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData("Primary", "Compare", false)]
+        [InlineData("Compare", "Primary", false)]
+        [InlineData("Primary", "Compare", true)]
+        [InlineData("Compare", "Primary", true)]
+        public void ComparePlayback_PreservesCatchUpPairBeforeDispatcherRuns(string leadingPane, string laggingPane, bool preserveOffset)
+        {
+            _fixture.Run(() =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var mediaInfo = CreateMediaInfo("same.mp4", TimeSpan.FromSeconds(10));
+                    TestVideoReviewEngine CreateEngine() => new()
+                    {
+                        IsMediaOpen = true,
+                        IsPlaying = true,
+                        CurrentFilePath = "same.mp4",
+                        MediaInfo = mediaInfo
+                    };
+                    SetPrivateField(window, "_primaryEngine", CreateEngine());
+                    SetPrivateField(window, "_compareEngine", CreateEngine());
+                    RequireControl<CheckBox>(window, "CompareModeCheckBox").IsChecked = true;
+                    var intent = (int)InvokePrivate(window, "BeginAllPaneTransportIntent");
+                    var leadingTime = TimeSpan.FromSeconds(2);
+                    var catchUpTime = preserveOffset ? TimeSpan.FromSeconds(2.5) : leadingTime;
+                    var primaryTime = leadingPane == "Primary" ? leadingTime : catchUpTime;
+                    var compareTime = leadingPane == "Compare" ? leadingTime : catchUpTime;
+                    Assert.True((bool)InvokePrivate(window, "TryBeginSynchronizedFramePresentationAtOffset",
+                        intent, primaryTime - compareTime));
+                    var generation = GetPrivateField<long>(window, "_synchronizedFramePresentationGeneration");
+
+                    using var leadingFrame = CreateFrameBuffer(8, 4, leadingTime);
+                    using var laggingFrame = CreateFrameBuffer(8, 4, TimeSpan.FromSeconds(1));
+                    using var catchUpFrame = CreateFrameBuffer(8, 4, catchUpTime);
+                    InvokePrivate(window, "QueueFramePresentation", ParsePane(leadingPane), leadingFrame);
+                    InvokePrivate(window, "QueueFramePresentation", ParsePane(laggingPane), laggingFrame);
+                    InvokePrivate(window, "QueueFramePresentation", ParsePane(laggingPane), catchUpFrame);
+
+                    // All three frames are available before the UI processes one presentation job.
+                    InvokePrivate(window, "PresentPendingSynchronizedFrames", generation);
+                    var primary = GetPrivateField<DecodedFrameBuffer>(window, "_primaryFrameBuffer");
+                    var compare = GetPrivateField<DecodedFrameBuffer>(window, "_compareFrameBuffer");
+                    Assert.NotNull(primary);
+                    Assert.NotNull(compare);
+                    Assert.True(primary.Descriptor.IsFrameIndexAbsolute);
+                    Assert.True(compare.Descriptor.IsFrameIndexAbsolute);
+                    Assert.Equal(primaryTime, primary.Descriptor.PresentationTime);
+                    Assert.Equal(compareTime, compare.Descriptor.PresentationTime);
+                    if (!preserveOffset)
+                    {
+                        Assert.Equal(primary.Descriptor.FrameIndex, compare.Descriptor.FrameIndex);
+                    }
                 }
                 finally
                 {
@@ -10762,7 +11064,8 @@ namespace FramePlayer.Avalonia.Tests
 
             public int PlayCallCount { get; private set; }
 
-            public int SeekToTimeCallCount { get; private set; }
+            private int _seekToTimeCallCount;
+            public int SeekToTimeCallCount => Volatile.Read(ref _seekToTimeCallCount);
 
             public int StepForwardCallCount { get; private set; }
 
@@ -10839,7 +11142,9 @@ namespace FramePlayer.Avalonia.Tests
 
             public async Task SeekToTimeAsync(TimeSpan position, CancellationToken cancellationToken = default(CancellationToken))
             {
-                SeekToTimeCallCount++;
+                // Waiting tests may replace the gate as soon as this call is observable.
+                var seekCompletion = SeekTimeCompletion;
+                Interlocked.Increment(ref _seekToTimeCallCount);
                 if (StopPlayingOnSeek)
                 {
                     IsPlaying = false;
@@ -10849,9 +11154,9 @@ namespace FramePlayer.Avalonia.Tests
                 try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (SeekTimeCompletion != null)
+                    if (seekCompletion != null)
                     {
-                        await SeekTimeCompletion.Task.WaitAsync(cancellationToken);
+                        await seekCompletion.Task.WaitAsync(cancellationToken);
                     }
 
                     Position = new ReviewPosition(

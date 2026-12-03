@@ -156,6 +156,34 @@ validate_macos_runtime_checksums() {
   )
 }
 
+validate_unsigned_macos_runtime() {
+  local pins="$ROOT_DIR/Runtime/macos/osx-arm64"
+  local runtime_target="$APP_BUNDLE/Contents/MacOS/Runtime/macos/osx-arm64"
+  (
+    cd "$runtime_target/ffmpeg"
+    cmp "$pins/ffmpeg-runtime-manifest.json" ../ffmpeg-runtime-manifest.json
+    cmp "$pins/ffmpeg/build-provenance.txt" build-provenance.txt
+    cmp "$pins/ffmpeg/SHA256SUMS.txt" SHA256SUMS.txt
+    shopt -s nullglob dotglob
+    local entry
+    local dylibs=()
+    for entry in ./*; do
+      if [[ ! -f "$entry" || -L "$entry" ]]; then
+        echo "Expected a regular macOS runtime file: $entry" >&2
+        exit 1
+      fi
+      case "$entry" in
+        ./SHA256SUMS.txt|./build-provenance.txt) ;;
+        *.dylib) dylibs+=("${entry#./}") ;;
+        *) echo "Unexpected macOS runtime entry: $entry" >&2; exit 1 ;;
+      esac
+    done
+    diff -u <(awk '{ sub(/\r$/, "") } NF && $1 !~ /^#/ { print $2 }' "$pins/ffmpeg/SHA256SUMS.txt" | LC_ALL=C sort) \
+      <(printf '%s\n' "${dylibs[@]}" | LC_ALL=C sort)
+    shasum -a 256 -c "$pins/ffmpeg/SHA256SUMS.txt"
+  )
+}
+
 rm -f "$ZIP_PATH" "$ZIP_PATH.sha256"
 
 env -u VERSION \
@@ -179,6 +207,7 @@ env -u VERSION \
 [[ -f "$APP_BUNDLE/Contents/MacOS/Runtime/macos/osx-arm64/ffmpeg/libavfilter.11.dylib" ]]
 [[ -f "$APP_BUNDLE/Contents/MacOS/Runtime/macos/osx-arm64/ffmpeg-runtime-manifest.json" ]]
 [[ -f "$APP_BUNDLE/Contents/MacOS/libframeplayer_ffmpeg_probe.dylib" ]]
+validate_unsigned_macos_runtime
 if [[ "$SIGN_MODE" != "none" ]]; then
   resolved_identity="$(resolve_signing_identity)" || {
     echo "No usable codesigning identity found. Re-run with --unsigned or install a signing certificate." >&2
@@ -194,7 +223,10 @@ validate_macos_runtime_checksums
   /usr/bin/ditto -c -k --keepParent "Frame Player.app" "$ZIP_PATH"
 )
 
-shasum -a 256 "$ZIP_PATH" > "$ZIP_PATH.sha256"
+(
+  cd "$ARTIFACT_DIR"
+  shasum -a 256 "$(basename "$ZIP_PATH")" > "$ZIP_PATH.sha256"
+)
 
 echo "Packaged unified macOS release candidate:"
 echo "$ZIP_PATH"

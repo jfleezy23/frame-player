@@ -10,7 +10,8 @@ namespace FramePlayer.Services
     {
         public static Task<ClipExportResult> ExportAsync(
             ClipExportPlan plan,
-            CancellationToken cancellationToken = default(CancellationToken))
+            ExportOutputOptions outputOptions = default,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(plan);
 
@@ -33,6 +34,7 @@ namespace FramePlayer.Services
                         outputDimensions.Width,
                         outputDimensions.Height,
                         includeAudio,
+                        outputOptions,
                         cancellationToken);
 
                     var message = outcome.Message;

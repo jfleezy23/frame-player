@@ -2,6 +2,8 @@ using System;
 
 namespace FramePlayer.Core.Models
 {
+    internal readonly record struct ExportOutputOptions(Guid? Reservation, bool OverwriteExisting = false);
+
     /// <summary>
     /// Local JSON contract sent from the interactive app to its hidden export-host child process.
     /// </summary>
@@ -18,6 +20,8 @@ namespace FramePlayer.Core.Models
         public string ErrorPath { get; set; } = string.Empty;
 
         public string ProbeFilePath { get; set; } = string.Empty;
+
+        public ExportOutputOptions OutputOptions { get; set; }
 
         public ClipExportPlan? ClipExportPlan { get; set; }
 

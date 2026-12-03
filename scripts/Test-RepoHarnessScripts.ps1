@@ -9,6 +9,8 @@ param(
         "scripts\Ensure-DevExportRuntime.ps1",
         "scripts\Package-UnifiedWindows.ps1",
         "scripts\Run-UnifiedWindowsRustCorpus.ps1",
+        "scripts\Assert-ExpectedTrxResults.ps1",
+        "scripts\Test-WindowsReleaseGates.ps1",
         "scripts\Test-WorkflowActionPinning.ps1"
     )
 )

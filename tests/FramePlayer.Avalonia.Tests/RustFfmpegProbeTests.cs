@@ -1,5 +1,5 @@
+using Avalonia;
 using Avalonia.Controls;
-using FramePlayer.Core.Abstractions;
 using FramePlayer.Core.Models;
 using FramePlayer.Avalonia.Views;
 using FramePlayer.Engines.FFmpeg;
@@ -16,6 +16,8 @@ using Xunit;
 
 namespace FramePlayer.Avalonia.Tests
 {
+    // Keep renamed or added corpus cases in sync with the exact TRX expectations
+    // in scripts/Run-UnifiedWindowsRustCorpus.ps1.
     public sealed class RustFfmpegProbeTests : IClassFixture<AvaloniaHeadlessFixture>
     {
         private readonly AvaloniaHeadlessFixture _fixture;
@@ -110,21 +112,7 @@ namespace FramePlayer.Avalonia.Tests
             }
 
             var repoRoot = FindRepoRoot();
-            var mediaPath = Environment.GetEnvironmentVariable("FRAMEPLAYER_RUST_INDEX_TEST_MEDIA");
-            if (string.IsNullOrWhiteSpace(mediaPath))
-            {
-                mediaPath = Path.Combine(
-                    repoRoot,
-                    "Video Test Files",
-                    "frameplayer-expanded-corpus",
-                    "seed",
-                    "sample-test.mp4");
-            }
-
-            if (!File.Exists(mediaPath))
-            {
-                return;
-            }
+            var mediaPath = RequireMediaPath(repoRoot, "FRAMEPLAYER_RUST_INDEX_TEST_MEDIA", "seed", "sample-test.mp4");
 
             FfmpegRuntimeBootstrap.ConfigureForCurrentPlatform(repoRoot);
             var previousBuilderMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER");
@@ -171,11 +159,7 @@ namespace FramePlayer.Avalonia.Tests
             }
 
             var repoRoot = FindRepoRoot();
-            var mediaPath = ResolveSampleMediaPath(repoRoot);
-            if (!File.Exists(mediaPath))
-            {
-                return;
-            }
+            var mediaPath = RequireMediaPath(repoRoot, "FRAMEPLAYER_RUST_INDEX_TEST_MEDIA", "seed", "sample-test.mp4");
 
             FfmpegRuntimeBootstrap.ConfigureForCurrentPlatform(repoRoot);
             var previousBuilderMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER");
@@ -249,11 +233,7 @@ namespace FramePlayer.Avalonia.Tests
             }
 
             var repoRoot = FindRepoRoot();
-            var mediaPath = ResolveSampleMediaPath(repoRoot);
-            if (!File.Exists(mediaPath))
-            {
-                return;
-            }
+            var mediaPath = RequireMediaPath(repoRoot, "FRAMEPLAYER_RUST_INDEX_TEST_MEDIA", "seed", "sample-test.mp4");
 
             FfmpegRuntimeBootstrap.ConfigureForCurrentPlatform(repoRoot);
             var previousBuilderMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER");
@@ -305,6 +285,7 @@ namespace FramePlayer.Avalonia.Tests
         }
 
         [Fact]
+        [Trait("Category", "RustPlaybackFlow")]
         public async Task ForcedRustPlayback_RemainsResumableAfterCompareModeRoundTrip()
         {
             if (!string.Equals(
@@ -316,28 +297,12 @@ namespace FramePlayer.Avalonia.Tests
             }
 
             var repoRoot = FindRepoRoot();
-            var mediaPath = Environment.GetEnvironmentVariable("FRAMEPLAYER_RUST_PLAYBACK_TEST_MEDIA");
-            if (string.IsNullOrWhiteSpace(mediaPath))
-            {
-                mediaPath = Path.Combine(
-                    repoRoot,
-                    "Video Test Files",
-                    "frameplayer-expanded-corpus",
-                    "derived",
-                    "hevc-2398-20s.mp4");
-            }
-
-            if (!File.Exists(mediaPath))
-            {
-                return;
-            }
+            var mediaPath = RequireMediaPath(repoRoot, "FRAMEPLAYER_RUST_PLAYBACK_TEST_MEDIA", "derived", "hevc-2398-20s.mp4");
 
             FfmpegRuntimeBootstrap.ConfigureForCurrentPlatform(repoRoot);
             var previousBuilderMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER");
             var previousDecodeMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_DECODE_CORE");
             var previousConverterMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_FRAME_CONVERTER");
-            MainWindow? window = null;
-            FfmpegReviewEngine? primaryEngine = null;
 
             try
             {
@@ -347,51 +312,44 @@ namespace FramePlayer.Avalonia.Tests
 
                 await _fixture.RunAsync(async () =>
                 {
-                    window = new MainWindow();
-                    await InvokePrivateTask(window, "OpenMediaAsync", mediaPath, "pane-primary");
-                    primaryEngine = RequirePrivateField<FfmpegReviewEngine>(window, "_primaryEngine");
-                    Assert.True(primaryEngine.IsMediaOpen, primaryEngine.LastErrorMessage);
-                    await primaryEngine.PlayAsync();
+                    // PerTest isolation creates a new application and dispatcher for each dispatch.
+                    var playbackApplication = Application.Current;
+                    Assert.NotNull(playbackApplication);
+                    var window = new MainWindow();
+                    try
+                    {
+                        await InvokePrivateTask(window, "OpenMediaAsync", mediaPath, "pane-primary");
+                        var primaryEngine = RequirePrivateField<FfmpegReviewEngine>(window, "_primaryEngine");
+                        Assert.True(primaryEngine.IsMediaOpen, primaryEngine.LastErrorMessage);
+                        await primaryEngine.PlayAsync();
+                        await WaitForPlaybackHealthyAsync(primaryEngine, mediaPath, "initial playback");
+
+                        var compareMode = RequireControl<CheckBox>(window, "CompareModeCheckBox");
+                        compareMode.IsChecked = true;
+                        await WaitForPlaybackHealthyAsync(primaryEngine, mediaPath, "compare mode enabled");
+                        compareMode.IsChecked = false;
+                        await WaitForPlaybackHealthyAsync(primaryEngine, mediaPath, "compare mode disabled");
+
+                        await primaryEngine.PauseAsync();
+                        await primaryEngine.PlayAsync();
+                        await WaitForPlaybackHealthyAsync(primaryEngine, mediaPath, "resume after compare mode");
+
+                        Assert.Same(playbackApplication, Application.Current);
+                        Assert.True(primaryEngine.IsMediaOpen);
+                        Assert.True(primaryEngine.IsPlaying, primaryEngine.LastErrorMessage);
+                        Assert.True(string.IsNullOrWhiteSpace(primaryEngine.LastErrorMessage), primaryEngine.LastErrorMessage);
+                    }
+                    finally
+                    {
+                        window.Close();
+                        await RequirePrivateField<Task>(window, "_engineDisposalTask");
+                    }
                 },
                 TimeSpan.FromSeconds(20d),
-                "Open and play forced-Rust media: " + mediaPath);
-
-                await WaitForPlaybackHealthyAsync(primaryEngine!, mediaPath, "initial playback");
-
-                _fixture.Run(() =>
-                {
-                    RequireControl<CheckBox>(window!, "CompareModeCheckBox").IsChecked = true;
-                });
-                await WaitForPlaybackHealthyAsync(primaryEngine!, mediaPath, "compare mode enabled");
-
-                _fixture.Run(() =>
-                {
-                    RequireControl<CheckBox>(window!, "CompareModeCheckBox").IsChecked = false;
-                });
-                await WaitForPlaybackHealthyAsync(primaryEngine!, mediaPath, "compare mode disabled");
-
-                await primaryEngine!.PauseAsync();
-                await primaryEngine.PlayAsync();
-                await WaitForPlaybackHealthyAsync(primaryEngine, mediaPath, "resume after compare mode");
-
-                Assert.True(primaryEngine.IsMediaOpen);
-                Assert.True(primaryEngine.IsPlaying, primaryEngine.LastErrorMessage);
-                Assert.True(string.IsNullOrWhiteSpace(primaryEngine.LastErrorMessage), primaryEngine.LastErrorMessage);
+                "Play forced-Rust media through compare mode: " + mediaPath);
             }
             finally
             {
-                if (primaryEngine != null)
-                {
-                    await primaryEngine.PauseAsync();
-                    await primaryEngine.CloseAsync();
-                    primaryEngine.Dispose();
-                }
-
-                if (window != null)
-                {
-                    await CloseAndDisposeCompareEngineAsync(window);
-                }
-
                 Environment.SetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER", previousBuilderMode);
                 Environment.SetEnvironmentVariable("FRAMEPLAYER_FFMPEG_DECODE_CORE", previousDecodeMode);
                 Environment.SetEnvironmentVariable("FRAMEPLAYER_FFMPEG_FRAME_CONVERTER", previousConverterMode);
@@ -399,6 +357,7 @@ namespace FramePlayer.Avalonia.Tests
         }
 
         [Fact]
+        [Trait("Category", "RustPlaybackFlow")]
         public async Task ForcedRustPlayback_RemainsMonotonicAfterIndexedSeek()
         {
             if (!string.Equals(
@@ -410,21 +369,7 @@ namespace FramePlayer.Avalonia.Tests
             }
 
             var repoRoot = FindRepoRoot();
-            var mediaPath = Environment.GetEnvironmentVariable("FRAMEPLAYER_RUST_PLAYBACK_TEST_MEDIA");
-            if (string.IsNullOrWhiteSpace(mediaPath))
-            {
-                mediaPath = Path.Combine(
-                    repoRoot,
-                    "Video Test Files",
-                    "frameplayer-expanded-corpus",
-                    "derived",
-                    "hevc-2398-20s.mp4");
-            }
-
-            if (!File.Exists(mediaPath))
-            {
-                return;
-            }
+            var mediaPath = RequireMediaPath(repoRoot, "FRAMEPLAYER_RUST_PLAYBACK_TEST_MEDIA", "derived", "hevc-2398-20s.mp4");
 
             FfmpegRuntimeBootstrap.ConfigureForCurrentPlatform(repoRoot);
             var previousBuilderMode = Environment.GetEnvironmentVariable("FRAMEPLAYER_FFMPEG_INDEX_BUILDER");
@@ -530,20 +475,16 @@ namespace FramePlayer.Avalonia.Tests
             }
         }
 
-        private static string ResolveSampleMediaPath(string repoRoot)
+        private static string RequireMediaPath(string repoRoot, string variable, string corpusFolder, string fileName)
         {
-            var mediaPath = Environment.GetEnvironmentVariable("FRAMEPLAYER_RUST_INDEX_TEST_MEDIA");
-            if (!string.IsNullOrWhiteSpace(mediaPath))
+            var mediaPath = Environment.GetEnvironmentVariable(variable);
+            if (string.IsNullOrWhiteSpace(mediaPath))
             {
-                return mediaPath;
+                mediaPath = Path.Combine(repoRoot, "Video Test Files", "frameplayer-expanded-corpus", corpusFolder, fileName);
             }
 
-            return Path.Combine(
-                repoRoot,
-                "Video Test Files",
-                "frameplayer-expanded-corpus",
-                "seed",
-                "sample-test.mp4");
+            Assert.True(File.Exists(mediaPath), $"Rust test media is missing: '{mediaPath}'. Set {variable} to an existing video file.");
+            return mediaPath;
         }
 
         private static string FindRepoRoot()
@@ -570,7 +511,11 @@ namespace FramePlayer.Avalonia.Tests
         {
             await Task.Delay(250);
 
-            Assert.True(engine.IsPlaying, "Playback stopped during " + phase + " for " + mediaPath + ".");
+            Assert.True(engine.IsPlaying,
+                $"Playback stopped during {phase} for {mediaPath}. " +
+                $"Position {engine.Position.PresentationTime}/{engine.MediaInfo.Duration}, " +
+                $"anchor '{engine.LastAnchorStrategy}', video error '{engine.LastErrorMessage}', " +
+                $"audio error '{engine.LastAudioErrorMessage}'.");
             Assert.True(
                 string.IsNullOrWhiteSpace(engine.LastErrorMessage),
                 "Playback reported an error during " + phase + " for " + mediaPath + ": " + engine.LastErrorMessage);
@@ -603,17 +548,6 @@ namespace FramePlayer.Avalonia.Tests
             var field = target.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new MissingFieldException(target.GetType().FullName, fieldName);
             return (T)(field.GetValue(target) ?? throw new InvalidOperationException("Missing field value: " + fieldName + "."));
-        }
-
-        private static async Task CloseAndDisposeCompareEngineAsync(MainWindow window)
-        {
-            var field = typeof(MainWindow).GetField("_compareEngine", BindingFlags.Instance | BindingFlags.NonPublic)
-                ?? throw new MissingFieldException(typeof(MainWindow).FullName, "_compareEngine");
-            if (field.GetValue(window) is IVideoReviewEngine engine)
-            {
-                await engine.CloseAsync();
-                engine.Dispose();
-            }
         }
 
         private static async Task WaitForIndexAsync(FfmpegReviewEngine engine)

@@ -34,7 +34,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Package-UnifiedWin
 - Verify the ZIP and SHA256 output.
 - Verify `FramePlayer.Avalonia.exe`, the Rust probe library, the pinned playback runtime, and `ffmpeg-export` runtime are present.
 - Verify `ffmpeg.exe`, `ffprobe.exe`, and `ffmpeg-tools` are absent.
-- Sign all distributable executables and libraries with the approved signing identity, then verify every signature before recreating the ZIP and checksum.
+- Verify the pinned runtime bytes before signing. The export host validates whole-file hashes from the manifest embedded in the application. Use an approved package or catalog signing policy that preserves the pinned DLL bytes. If policy requires individual DLL signatures, sign native inputs before embedding their signed hashes in the application, then sign the application.
+- Verify signatures against the approved publisher policy and run export from the finalized package. Recreate the ZIP and its checksum after any signing that changes the package bytes.
+- The manual GitHub packaging workflow requires the version and expected commit SHA. It produces an unsigned build, a checksum, and provenance for that ZIP. Keep that attestation with those exact bytes and generate separate verification evidence after any repackaging.
 - If producing MSIX, use `Packaging/MSIX/build-msix.ps1` only with approved package identity and signing inputs.
 
 ## macOS package gate

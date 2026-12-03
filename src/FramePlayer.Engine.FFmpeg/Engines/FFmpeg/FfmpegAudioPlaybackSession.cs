@@ -14,6 +14,9 @@ namespace FramePlayer.Engines.FFmpeg
 
         private readonly string _filePath;
         private readonly TimeSpan _startPosition;
+        private readonly CancellationTokenSource _decodeCancellation;
+        private readonly object _outputSync = new object();
+        private readonly object _disposeSync = new object();
         private AVFormatContext* _formatContext;
         private AVCodecContext* _codecContext;
         private AVStream* _audioStream;
@@ -30,10 +33,12 @@ namespace FramePlayer.Engines.FFmpeg
 
         private FfmpegAudioPlaybackSession(
             string filePath,
-            TimeSpan startPosition)
+            TimeSpan startPosition,
+            CancellationToken cancellationToken)
         {
             _filePath = filePath ?? throw new ArgumentNullException(nameof(filePath));
             _startPosition = startPosition < TimeSpan.Zero ? TimeSpan.Zero : startPosition;
+            _decodeCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _audioStreamIndex = -1;
         }
 
@@ -43,22 +48,37 @@ namespace FramePlayer.Engines.FFmpeg
 
         public bool IsActive
         {
-            get { return !_disposed && _audioOutput != null && _audioOutput.IsOpen; }
+            get
+            {
+                lock (_outputSync)
+                {
+                    return _audioOutput?.IsOpen == true;
+                }
+            }
         }
 
         public TimeSpan PlaybackPosition
         {
             get
             {
-                return IsActive
-                    ? _startPosition + _audioOutput.PlayedDuration
-                    : _startPosition;
+                lock (_outputSync)
+                {
+                    return _audioOutput?.IsOpen == true
+                        ? _startPosition + _audioOutput.PlayedDuration
+                        : _startPosition;
+                }
             }
         }
 
         public long SubmittedAudioBytes
         {
-            get { return _audioOutput != null ? _audioOutput.SubmittedBytes : _submittedAudioBytesSnapshot; }
+            get
+            {
+                lock (_outputSync)
+                {
+                    return _audioOutput?.SubmittedBytes ?? _submittedAudioBytesSnapshot;
+                }
+            }
         }
 
         public int OutputSampleRate
@@ -69,13 +89,15 @@ namespace FramePlayer.Engines.FFmpeg
         public static FfmpegAudioPlaybackSession Start(
             string filePath,
             TimeSpan startPosition,
+            Func<int, int, int, IAudioOutput> createOutput,
             CancellationToken cancellationToken)
         {
-            var session = new FfmpegAudioPlaybackSession(filePath, startPosition);
+            var session = new FfmpegAudioPlaybackSession(filePath, startPosition, cancellationToken);
             try
             {
-                session.Open();
-                session._decodeTask = Task.Run(() => session.DecodeLoop(cancellationToken), cancellationToken);
+                session.Open(createOutput);
+                var decodeToken = session._decodeCancellation.Token;
+                session._decodeTask = Task.Run(() => session.DecodeLoop(decodeToken), decodeToken);
                 return session;
             }
             catch
@@ -87,43 +109,55 @@ namespace FramePlayer.Engines.FFmpeg
 
         public void Dispose()
         {
-            if (_disposed)
+            lock (_disposeSync)
             {
-                return;
-            }
+                if (_disposed)
+                {
+                    return;
+                }
 
-            _disposed = true;
-
-            if (_audioOutput != null)
-            {
-                _submittedAudioBytesSnapshot = _audioOutput.SubmittedBytes;
-                _audioOutput.Dispose();
-            }
-
-            _audioOutput = null;
-
-            if (_decodeTask != null)
-            {
+                _disposed = true;
+                _decodeCancellation.Cancel();
                 try
                 {
-                    _decodeTask.GetAwaiter().GetResult();
+                    // No reader/device lock is held while cancelling and joining the writer.
+                    _decodeTask?.GetAwaiter().GetResult();
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (_decodeCancellation.IsCancellationRequested)
                 {
-                    // Cancellation is the expected shutdown signal during disposal.
+                    // The worker may have been cancelled before it was scheduled.
                 }
                 catch (Exception ex)
                 {
                     LastErrorMessage = ex.Message;
                 }
 
-                _decodeTask = null;
+                var output = _audioOutput;
+                try
+                {
+                    lock (_outputSync)
+                    {
+                        // An in-flight reader finishes first; stale session references see only the snapshot.
+                        _audioOutput = null;
+                        _submittedAudioBytesSnapshot = output?.SubmittedBytes ?? 0L;
+                    }
+                }
+                finally
+                {
+                    try
+                    {
+                        output?.Dispose();
+                    }
+                    finally
+                    {
+                        _decodeCancellation.Dispose();
+                        ReleaseNativeState();
+                    }
+                }
             }
-
-            ReleaseNativeState();
         }
 
-        private void Open()
+        private void Open(Func<int, int, int, IAudioOutput> createOutput)
         {
             AVCodec* decoder = null;
             var formatContext = _formatContext;
@@ -187,7 +221,7 @@ namespace FramePlayer.Engines.FFmpeg
 
             _outputSampleRate = _codecContext->sample_rate > 0 ? _codecContext->sample_rate : 48000;
             InitializeResampler();
-            _audioOutput = AudioOutputFactory.Create(_outputSampleRate, OutputChannelCount, OutputBitsPerSample);
+            _audioOutput = createOutput(_outputSampleRate, OutputChannelCount, OutputBitsPerSample);
 
             StreamInfo = new FfmpegAudioStreamInfo(
                 true,

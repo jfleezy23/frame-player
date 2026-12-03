@@ -95,6 +95,7 @@ namespace FramePlayer.Avalonia.Tests
 
         [Theory]
         [InlineData("h264-mp4", ".mp4", "h264")]
+        [InlineData("h264-mov", ".mov", "h264")]
         [InlineData("mjpeg-avi", ".avi", "mjpeg")]
         public async Task ReviewEngine_OpenAudioBearingClip_ReportsPlayableAudio(
             string sampleName,
@@ -582,7 +583,15 @@ namespace FramePlayer.Avalonia.Tests
         private static string TryGetLocalFfmpegToolPath()
         {
             var toolPath = Path.Combine(GetRepositoryRoot(), "Runtime", "ffmpeg-tools", "ffmpeg.exe");
-            return File.Exists(toolPath) ? toolPath : string.Empty;
+            if (File.Exists(toolPath))
+            {
+                return toolPath;
+            }
+
+            Assert.False(
+                string.Equals(Environment.GetEnvironmentVariable("FRAMEPLAYER_REQUIRE_EXPORT_FIXTURE_TOOLS"), "1", StringComparison.Ordinal),
+                $"Required FFmpeg fixture tool is missing: '{toolPath}'. Run scripts/Ensure-DevExportTools.ps1 -Required on Windows.");
+            return string.Empty;
         }
 
         private static string GetRepositoryRoot()

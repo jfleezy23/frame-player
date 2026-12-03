@@ -11,19 +11,19 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $resolvedWorkRoot = if ([string]::IsNullOrWhiteSpace($WorkRoot)) {
-    Join-Path $env:TEMP "frameplayer-ffmpeg-8.1.2-source-build"
+    Join-Path $env:TEMP "frameplayer-ffmpeg-8.1.4-source-build"
 }
 else {
     $WorkRoot
 }
 $resolvedCandidateRuntimePath = if ([string]::IsNullOrWhiteSpace($CandidateRuntimePath)) {
-    Join-Path $repoRoot "Runtime\ffmpeg-8.1.2-candidate"
+    Join-Path $repoRoot "Runtime\ffmpeg-8.1.4-candidate"
 }
 else {
     $CandidateRuntimePath
 }
 $resolvedArchivePath = if ([string]::IsNullOrWhiteSpace($ArchivePath)) {
-    Join-Path $repoRoot "artifacts\FramePlayer-ffmpeg-runtime-x64.zip"
+    Join-Path $repoRoot "artifacts\FramePlayer-ffmpeg-runtime-x64-8.1.4.zip"
 }
 else {
     $ArchivePath
@@ -55,7 +55,7 @@ export MSYSTEM=MINGW64
 export CHERE_INVOKING=1
 
 work_root='$workRootUnix'
-source_dir="`$work_root/ffmpeg-n8.1.2"
+source_dir="`$work_root/ffmpeg-n8.1.4"
 build_dir="`$work_root/build-mingw64-shared"
 install_dir="`$work_root/install-mingw64-shared"
 candidate_dir='$candidateRuntimeUnix'
@@ -78,16 +78,16 @@ if [ "`$clean" = "1" ]; then
 fi
 
 if [ ! -d "`$source_dir/.git" ]; then
-    git clone --branch n8.1.2 --depth 1 https://git.ffmpeg.org/ffmpeg.git "`$source_dir"
+    git clone --branch n8.1.4 --depth 1 https://git.ffmpeg.org/ffmpeg.git "`$source_dir"
 else
-    git -C "`$source_dir" fetch --depth 1 origin tag n8.1.2
-    git -C "`$source_dir" checkout -f n8.1.2
+    git -C "`$source_dir" fetch --depth 1 origin tag n8.1.4
+    git -C "`$source_dir" checkout -f n8.1.4
 fi
 
 actual_commit="`$(git -C "`$source_dir" rev-parse HEAD)"
-expected_commit="38b88335f99e76ed89ff3c93f877fdefce736c13"
+expected_commit="b591b1fc0f69af869a2462963b96ef8aeeb456b6"
 if [ "`$actual_commit" != "`$expected_commit" ]; then
-    echo "Unexpected FFmpeg n8.1.2 commit: `$actual_commit" >&2
+    echo "Unexpected FFmpeg n8.1.4 commit: `$actual_commit" >&2
     exit 3
 fi
 
@@ -139,7 +139,7 @@ if [ -f /mingw64/bin/libwinpthread-1.dll ]; then
 fi
 
 {
-    echo "FFmpeg tag: n8.1.2"
+    echo "FFmpeg tag: n8.1.4"
     echo "FFmpeg commit: `$actual_commit"
     echo "Toolchain: MSYS2 MinGW-w64 x64"
     echo "GCC: `$(gcc --version | head -1)"
@@ -164,11 +164,11 @@ fi
 
 sha256sum "`$candidate_dir/"*.dll > "`$candidate_dir/SHA256SUMS.txt"
 
-echo "Candidate FFmpeg 8.1.2 runtime staged at: `$candidate_dir"
+echo "Candidate FFmpeg 8.1.4 runtime staged at: `$candidate_dir"
 ls -la "`$candidate_dir"
 "@
 
-$temporaryScriptPath = Join-Path $env:TEMP ("frameplayer-build-ffmpeg-8.1.2-" + [Guid]::NewGuid().ToString("N") + ".sh")
+$temporaryScriptPath = Join-Path $env:TEMP ("frameplayer-build-ffmpeg-8.1.4-" + [Guid]::NewGuid().ToString("N") + ".sh")
 Set-Content -LiteralPath $temporaryScriptPath -Value $script -Encoding ASCII
 $temporaryScriptUnix = (& $bashPath -lc "cygpath -u '$($temporaryScriptPath -replace '\\', '\\')'").Trim()
 

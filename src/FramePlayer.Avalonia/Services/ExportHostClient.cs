@@ -63,7 +63,7 @@ namespace FramePlayer.Services
                     Operation = ProbeOperation,
                     ProbeFilePath = filePath ?? string.Empty
                 },
-                cancellationToken).ConfigureAwait(false);
+                null, false, cancellationToken).ConfigureAwait(false);
 
             if (!string.IsNullOrWhiteSpace(response.FailureMessage))
             {
@@ -75,7 +75,8 @@ namespace FramePlayer.Services
 
         public async Task<AudioInsertionResult> InsertAudioAsync(
             AudioInsertionPlan plan,
-            CancellationToken cancellationToken = default(CancellationToken))
+            bool overwriteExisting = false,
+            CancellationToken cancellationToken = default)
         {
             var response = await ExecuteAsync(
                 new ExportHostRequest
@@ -83,7 +84,7 @@ namespace FramePlayer.Services
                     Operation = AudioInsertionOperation,
                     AudioInsertionPlan = plan
                 },
-                cancellationToken).ConfigureAwait(false);
+                plan.OutputFilePath, overwriteExisting, cancellationToken).ConfigureAwait(false);
 
             if (response.AudioInsertionResult == null)
             {
@@ -95,7 +96,8 @@ namespace FramePlayer.Services
 
         public async Task<ClipExportResult> ExportClipAsync(
             ClipExportPlan plan,
-            CancellationToken cancellationToken = default(CancellationToken))
+            bool overwriteExisting = false,
+            CancellationToken cancellationToken = default)
         {
             var response = await ExecuteAsync(
                 new ExportHostRequest
@@ -103,7 +105,7 @@ namespace FramePlayer.Services
                     Operation = ClipExportOperation,
                     ClipExportPlan = plan
                 },
-                cancellationToken).ConfigureAwait(false);
+                plan.OutputFilePath, overwriteExisting, cancellationToken).ConfigureAwait(false);
 
             if (response.ClipExportResult == null)
             {
@@ -115,7 +117,8 @@ namespace FramePlayer.Services
 
         public async Task<CompareSideBySideExportResult> ExportCompareAsync(
             CompareSideBySideExportPlan plan,
-            CancellationToken cancellationToken = default(CancellationToken))
+            bool overwriteExisting = false,
+            CancellationToken cancellationToken = default)
         {
             var response = await ExecuteAsync(
                 new ExportHostRequest
@@ -123,7 +126,7 @@ namespace FramePlayer.Services
                     Operation = CompareExportOperation,
                     CompareSideBySideExportPlan = plan
                 },
-                cancellationToken).ConfigureAwait(false);
+                plan.OutputFilePath, overwriteExisting, cancellationToken).ConfigureAwait(false);
 
             if (response.CompareSideBySideExportResult == null)
             {
@@ -133,7 +136,8 @@ namespace FramePlayer.Services
             return response.CompareSideBySideExportResult;
         }
 
-        private async Task<ExportHostResponse> ExecuteAsync(ExportHostRequest request, CancellationToken cancellationToken)
+        private async Task<ExportHostResponse> ExecuteAsync(ExportHostRequest request, string? outputPath,
+            bool overwriteExisting, CancellationToken cancellationToken)
         {
             var runtimeAvailability = GetRuntimeAvailability();
             if (!runtimeAvailability.IsAvailable)
@@ -154,6 +158,9 @@ namespace FramePlayer.Services
                 throw new DirectoryNotFoundException("The application base directory required for export hosting could not be found.");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            using var output = outputPath == null ? null : new ExportOutputFile(outputPath, new(null, overwriteExisting));
+            request.OutputOptions = new(output?.Reservation);
             var temporaryDirectory = Path.Combine(Path.GetTempPath(), "frameplayer-export-host", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temporaryDirectory);
 
@@ -212,6 +219,22 @@ namespace FramePlayer.Services
                     if (process.ExitCode != 0 && string.IsNullOrWhiteSpace(response.FailureMessage))
                     {
                         response.FailureMessage = BuildMissingResponseMessage(process.ExitCode, errorPath, standardOutput, standardError);
+                    }
+
+                    if (output != null && (request.Operation switch
+                    {
+                        ClipExportOperation => response.ClipExportResult?.Succeeded,
+                        CompareExportOperation => response.CompareSideBySideExportResult?.Succeeded,
+                        AudioInsertionOperation => response.AudioInsertionResult?.Succeeded,
+                        _ => false
+                    }) == true)
+                    {
+                        if (process.ExitCode != 0 || !string.IsNullOrWhiteSpace(response.FailureMessage))
+                        {
+                            throw new InvalidOperationException(BuildHostFailureMessage(response, "Export host failed."));
+                        }
+
+                        output.CommitIfOwner(cancellationToken);
                     }
 
                     return response;

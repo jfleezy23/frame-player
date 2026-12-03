@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text.Json;
 using FFmpeg.AutoGen;
 using FramePlayer.Services;
 using Xunit;
@@ -9,6 +11,11 @@ namespace FramePlayer.Avalonia.Tests
 {
     public sealed class RuntimeAndToolingHardeningTests
     {
+        private const string PublishedFfmpegTag = "n8.1.2";
+        private const string PublishedFfmpegCommit = "38b88335f99e76ed89ff3c93f877fdefce736c13";
+        private const string CandidateFfmpegTag = "n8.1.4";
+        private const string CandidateFfmpegCommit = "b591b1fc0f69af869a2462963b96ef8aeeb456b6";
+
         private static readonly string[] UniversalProjectPaths =
         {
             "src/FramePlayer.Avalonia/FramePlayer.Avalonia.csproj",
@@ -64,56 +71,92 @@ namespace FramePlayer.Avalonia.Tests
         [InlineData("Build-FFmpeg-8.1.ps1")]
         [InlineData("Build-FFmpeg-ExportRuntime-8.1.ps1")]
         [InlineData("Build-FFmpeg-Tools-8.1.ps1")]
-        public void FfmpegWindowsSourceBuildScripts_PinSecurityRelease812(string scriptName)
+        public void FfmpegWindowsSourceBuildScripts_PinCandidateSource(string scriptName)
         {
             var scriptPath = Path.Combine(GetRepositoryRoot(), "scripts", "ffmpeg", scriptName);
             var script = File.ReadAllText(scriptPath);
 
-            Assert.Contains("n8.1.2", script, StringComparison.Ordinal);
-            Assert.Contains("38b88335f99e76ed89ff3c93f877fdefce736c13", script, StringComparison.Ordinal);
+            Assert.Contains(CandidateFfmpegTag, script, StringComparison.Ordinal);
+            Assert.Contains(CandidateFfmpegCommit, script, StringComparison.Ordinal);
             Assert.DoesNotContain("--branch n8.1 --depth", script, StringComparison.Ordinal);
         }
 
         [Fact]
-        public void FfmpegMacSourceBuildAndProvenance_PinSecurityRelease812()
+        public void FfmpegMacSourceBuild_PinsCandidateSource()
         {
             var root = GetRepositoryRoot();
             var buildScript = File.ReadAllText(Path.Combine(root, "scripts", "ffmpeg", "Build-FFmpeg-macOS-8.1.sh"));
-            var provenance = File.ReadAllText(Path.Combine(root, "Runtime", "macos", "osx-arm64", "ffmpeg", "build-provenance.txt"));
-            var checksums = File.ReadAllText(Path.Combine(root, "Runtime", "macos", "osx-arm64", "ffmpeg", "SHA256SUMS.txt"));
-            var manifest = File.ReadAllText(Path.Combine(root, "Runtime", "macos", "osx-arm64", "ffmpeg-runtime-manifest.json"));
 
-            Assert.Contains("FFMPEG_TAG=\"n8.1.2\"", buildScript, StringComparison.Ordinal);
-            Assert.Contains("FFMPEG_COMMIT=\"38b88335f99e76ed89ff3c93f877fdefce736c13\"", buildScript, StringComparison.Ordinal);
+            Assert.Contains($"FFMPEG_TAG=\"{CandidateFfmpegTag}\"", buildScript, StringComparison.Ordinal);
+            Assert.Contains($"FFMPEG_COMMIT=\"{CandidateFfmpegCommit}\"", buildScript, StringComparison.Ordinal);
             Assert.Contains("MACOS_DEPLOYMENT_TARGET=\"13.0\"", buildScript, StringComparison.Ordinal);
             Assert.Contains("--extra-cflags=-mmacosx-version-min=$MACOS_DEPLOYMENT_TARGET", buildScript, StringComparison.Ordinal);
             Assert.Contains("otool -l", buildScript, StringComparison.Ordinal);
-            Assert.Contains("FFmpeg tag: n8.1.2", provenance, StringComparison.Ordinal);
-            Assert.Contains("FFmpeg commit: 38b88335f99e76ed89ff3c93f877fdefce736c13", provenance, StringComparison.Ordinal);
-            Assert.Contains("libavcodec.62.28.102.dylib", checksums, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void FfmpegMacManifest_MatchesPinnedArchiveAndProvenance()
+        {
+            var root = GetRepositoryRoot();
+            var runtimeRoot = Path.Combine(root, "Runtime", "macos", "osx-arm64");
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(runtimeRoot, "ffmpeg-runtime-manifest.json")));
+            var local = AssertFfmpegArchivePin(manifest.RootElement, "macos-source", "FramePlayer-ffmpeg-runtime-osx-arm64",
+                Path.Combine(root, "artifacts", "ffmpeg-8.1.4-mac-validation"));
+            var provenance = File.ReadAllText(Path.Combine(runtimeRoot, "ffmpeg", "build-provenance.txt"));
+            var checksums = File.ReadAllText(Path.Combine(runtimeRoot, "ffmpeg", "SHA256SUMS.txt"));
+
+            Assert.Contains("FFmpeg tag: " + (local ? CandidateFfmpegTag : PublishedFfmpegTag), provenance, StringComparison.Ordinal);
+            Assert.Contains("FFmpeg commit: " + (local ? CandidateFfmpegCommit : PublishedFfmpegCommit), provenance, StringComparison.Ordinal);
+            Assert.Contains(local ? "libavcodec.62.28.104.dylib" : "libavcodec.62.28.102.dylib", checksums, StringComparison.Ordinal);
             Assert.DoesNotContain(".100.dylib", checksums, StringComparison.Ordinal);
-            Assert.Contains("\"sourceTag\": \"n8.1.2\"", manifest, StringComparison.Ordinal);
-            Assert.Contains("\"sourceCommit\": \"38b88335f99e76ed89ff3c93f877fdefce736c13\"", manifest, StringComparison.Ordinal);
-            Assert.Contains("\"assetName\": \"FramePlayer-ffmpeg-runtime-osx-arm64-8.1.2.zip\"", manifest, StringComparison.Ordinal);
-            Assert.Contains("\"assetSha256\": \"dc27d2333f39cd195cd520854f15f5e99d76f851561462c04ea46fe3cbc4bd1d\"", manifest, StringComparison.Ordinal);
+            if (!local)
+            {
+                Assert.Equal("dc27d2333f39cd195cd520854f15f5e99d76f851561462c04ea46fe3cbc4bd1d",
+                    manifest.RootElement.GetProperty("assetSha256").GetString());
+            }
         }
 
         [Theory]
-        [InlineData("runtime-manifest.json", "n8.1.2-frameplayer-source", "FramePlayer-ffmpeg-runtime-x64-8.1.2.zip")]
-        [InlineData("export-runtime-manifest.json", "n8.1.2-frameplayer-export-runtime", "FramePlayer-ffmpeg-export-runtime-x64-8.1.2.zip")]
-        [InlineData("export-tools-manifest.json", "n8.1.2-frameplayer-export-tools", "FramePlayer-ffmpeg-tools-x64-8.1.2.zip")]
-        public void FfmpegWindowsManifests_PinPublishedSecurityRelease812(
+        [InlineData("runtime-manifest.json", "source", "FramePlayer-ffmpeg-runtime-x64")]
+        [InlineData("export-runtime-manifest.json", "export-runtime", "FramePlayer-ffmpeg-export-runtime-x64")]
+        [InlineData("export-tools-manifest.json", "export-tools", "FramePlayer-ffmpeg-tools-x64")]
+        public void FfmpegWindowsManifests_PinPublishedOrLocalArchive(
             string manifestName,
-            string expectedVersion,
-            string expectedAssetName)
+            string versionSuffix,
+            string assetStem)
         {
-            var manifest = File.ReadAllText(Path.Combine(GetRepositoryRoot(), "Runtime", manifestName));
+            var root = GetRepositoryRoot();
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "Runtime", manifestName)));
+            AssertFfmpegArchivePin(manifest.RootElement, versionSuffix, assetStem, Path.Combine(root, "artifacts"));
+        }
 
-            Assert.Contains("\"sourceTag\": \"n8.1.2\"", manifest, StringComparison.Ordinal);
-            Assert.Contains("\"sourceCommit\": \"38b88335f99e76ed89ff3c93f877fdefce736c13\"", manifest, StringComparison.Ordinal);
-            Assert.Contains("\"ffmpegVersion\": \"" + expectedVersion + "\"", manifest, StringComparison.Ordinal);
-            Assert.Contains("\"assetName\": \"" + expectedAssetName + "\"", manifest, StringComparison.Ordinal);
-            Assert.Contains("https://github.com/jfleezy23/frame-player/releases/download/v2.0.0/" + expectedAssetName, manifest, StringComparison.Ordinal);
+        private static bool AssertFfmpegArchivePin(JsonElement manifest, string versionSuffix, string assetStem, string artifacts)
+        {
+            var assetUrl = manifest.GetProperty("assetUrl").GetString();
+            var local = assetUrl == string.Empty;
+            var sourceTag = local ? CandidateFfmpegTag : PublishedFfmpegTag;
+            var assetName = $"{assetStem}-{sourceTag[1..]}.zip";
+            var hash = manifest.GetProperty("assetSha256").GetString();
+
+            Assert.Equal(sourceTag, manifest.GetProperty("sourceTag").GetString());
+            Assert.Equal(local ? CandidateFfmpegCommit : PublishedFfmpegCommit, manifest.GetProperty("sourceCommit").GetString());
+            Assert.Equal($"{sourceTag}-frameplayer-{versionSuffix}", manifest.GetProperty("ffmpegVersion").GetString());
+            Assert.Equal(assetName, manifest.GetProperty("assetName").GetString());
+            Assert.NotNull(hash);
+            Assert.Matches(@"\A[0-9a-fA-F]{64}\z", hash);
+            if (local)
+            {
+                Assert.Equal(string.Empty, manifest.GetProperty("tag").GetString());
+                using var archive = File.OpenRead(Path.Combine(artifacts, assetName));
+                Assert.Equal(hash, Convert.ToHexString(SHA256.HashData(archive)), ignoreCase: true);
+            }
+            else
+            {
+                Assert.Equal("v2.0.0", manifest.GetProperty("tag").GetString());
+                Assert.Equal("https://github.com/jfleezy23/frame-player/releases/download/v2.0.0/" + assetName, assetUrl);
+            }
+
+            return local;
         }
 
         [Fact]
@@ -140,15 +183,15 @@ namespace FramePlayer.Avalonia.Tests
                 "MainWindow.axaml.cs"));
 
             Assert.Contains(
-                "ClipExportService.ExportPlanAsync(plan, CancellationToken.None)",
+                "ClipExportService.ExportPlanAsync(",
                 source,
                 StringComparison.Ordinal);
             Assert.Contains(
-                "CompareSideBySideExportService.ExportPlanAsync(plan, CancellationToken.None)",
+                "CompareSideBySideExportService.ExportPlanAsync(",
                 source,
                 StringComparison.Ordinal);
             Assert.Contains(
-                "AudioInsertionService.InsertPlanAsync(plan, CancellationToken.None)",
+                "AudioInsertionService.InsertPlanAsync(",
                 source,
                 StringComparison.Ordinal);
             Assert.DoesNotContain("NativeClipExportService.ExportAsync(plan)", source, StringComparison.Ordinal);

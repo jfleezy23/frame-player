@@ -120,6 +120,34 @@ namespace FramePlayer.Avalonia.Tests
         }
 
         [Fact]
+        public void PackageWorkflow_AttestsTheZipAndBindsTheCandidateToTheRequestedCommit()
+        {
+            var workflow = File.ReadAllText(Path.Combine(FindRepositoryRoot(), ".github", "workflows", "universal-package.yml"));
+
+            Assert.Contains("expected_commit:", workflow, StringComparison.Ordinal);
+            Assert.Contains("git rev-parse HEAD", workflow, StringComparison.Ordinal);
+            Assert.Contains("subject-path: ${{ steps.package.outputs.zip_path }}", workflow, StringComparison.Ordinal);
+            Assert.Contains("${{ steps.package.outputs.sha_path }}", workflow, StringComparison.Ordinal);
+            Assert.DoesNotContain("artifact-digest", workflow, StringComparison.Ordinal);
+            Assert.DoesNotContain("types: [published]", workflow, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void MacPackage_ChecksTrackedRuntimePinsBeforeSigningAndUsesPortableChecksums()
+        {
+            var root = FindRepositoryRoot();
+            var script = File.ReadAllText(Path.Combine(root, "script", "package_unified_macos_release.sh"));
+            var workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "macos-avalonia.yml"));
+            var preflight = script.IndexOf("\nvalidate_unsigned_macos_runtime\n", StringComparison.Ordinal);
+            var sign = script.IndexOf("sign_app_bundle \"$resolved_identity\"", StringComparison.Ordinal);
+
+            Assert.True(preflight >= 0 && sign > preflight);
+            Assert.Contains("shasum -a 256 -c \"$pins/ffmpeg/SHA256SUMS.txt\"", script, StringComparison.Ordinal);
+            Assert.Contains("shasum -a 256 \"$(basename \"$ZIP_PATH\")\"", script, StringComparison.Ordinal);
+            Assert.Contains("shasum -a 256 -c \"$(basename \"$sha_path\")\"", workflow, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void UnifiedMacPackage_DerivesBundleVersionFromReleaseCandidateLabel()
         {
             var root = FindRepositoryRoot();
@@ -171,17 +199,6 @@ namespace FramePlayer.Avalonia.Tests
             Assert.DoesNotContain("-iname '*.ts'", validator, StringComparison.Ordinal);
             Assert.Contains("PACKAGE_VERSION=2.1.0-rc.17", workflow, StringComparison.Ordinal);
             Assert.Contains("CFBundleShortVersionString 2.1.0", workflow, StringComparison.Ordinal);
-        }
-
-        [Fact]
-        public void UnifiedWindowsRustCorpus_DoesNotRequireExportToolsForPlaybackSmoke()
-        {
-            var root = FindRepositoryRoot();
-            var script = File.ReadAllText(Path.Combine(root, "scripts", "Run-UnifiedWindowsRustCorpus.ps1"));
-
-            Assert.Contains("Runtime\\ffmpeg-tools\\ffprobe.exe", script, StringComparison.Ordinal);
-            Assert.Contains("return $null", script, StringComparison.Ordinal);
-            Assert.DoesNotContain("Ensure-DevExportTools.ps1\") -Required", script, StringComparison.Ordinal);
         }
 
         private static T RequireControl<T>(Window window, string name)
