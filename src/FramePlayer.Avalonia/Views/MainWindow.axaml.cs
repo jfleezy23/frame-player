@@ -7986,6 +7986,7 @@ namespace FramePlayer.Avalonia.Views
             {
                 Title = title,
                 SuggestedFileName = suggestedFileName,
+                DefaultExtension = Path.GetExtension(suggestedFileName).TrimStart('.'),
                 ShowOverwritePrompt = true,
                 FileTypeChoices = new[]
                 {

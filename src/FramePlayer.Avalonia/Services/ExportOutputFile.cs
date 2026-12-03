@@ -17,8 +17,14 @@ namespace FramePlayer.Services
         internal ExportOutputFile(string destination, ExportOutputOptions options)
         {
             _destination = Path.GetFullPath(destination);
+            var directory = Path.GetDirectoryName(_destination);
+            if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(Path.GetFileName(_destination)))
+            {
+                throw new IOException("The export destination must name a file.");
+            }
+
             Reservation = options.Reservation ?? Guid.NewGuid();
-            TemporaryPath = Path.Combine(Path.GetDirectoryName(_destination)!,
+            TemporaryPath = Path.Combine(directory,
                 ".frameplayer-" + Reservation.ToString("N") + ".mp4");
 
             if (string.Equals(_destination, TemporaryPath, StringComparison.OrdinalIgnoreCase))
@@ -85,6 +91,12 @@ namespace FramePlayer.Services
             cancellationToken.ThrowIfCancellationRequested();
             if (_ownsFile)
             {
+                var staged = new FileInfo(TemporaryPath);
+                if (!staged.Exists || staged.LinkTarget != null || staged.Length == 0)
+                {
+                    throw new IOException("The export host did not write a completed staging file.");
+                }
+
                 if (_approvedFile is { } approved)
                 {
                     var current = new FileInfo(_destination);

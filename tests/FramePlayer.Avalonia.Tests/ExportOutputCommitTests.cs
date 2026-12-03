@@ -143,10 +143,20 @@ namespace FramePlayer.Avalonia.Tests
             var pad = TimeSpan.FromHours(4);
             var plan = new CompareSideBySideExportPlan
             {
-                PrimarySourceFilePath = source, CompareSourceFilePath = source, OutputFilePath = output,
-                PrimaryContentDuration = content, CompareContentDuration = content, OutputDuration = content + pad,
-                PrimaryTrailingPad = pad, CompareTrailingPad = pad, PrimaryRenderWidth = 16, CompareRenderWidth = 16,
-                PrimaryRenderHeight = 16, CompareRenderHeight = 16, OutputHeight = 16, OutputWidth = 32,
+                PrimarySourceFilePath = source,
+                CompareSourceFilePath = source,
+                OutputFilePath = output,
+                PrimaryContentDuration = content,
+                CompareContentDuration = content,
+                OutputDuration = content + pad,
+                PrimaryTrailingPad = pad,
+                CompareTrailingPad = pad,
+                PrimaryRenderWidth = 16,
+                CompareRenderWidth = 16,
+                PrimaryRenderHeight = 16,
+                CompareRenderHeight = 16,
+                OutputHeight = 16,
+                OutputWidth = 32,
                 PrimaryViewportSnapshot = PaneViewportSnapshot.CreateFullFrame(16, 16),
                 CompareViewportSnapshot = PaneViewportSnapshot.CreateFullFrame(16, 16)
             };
@@ -202,6 +212,29 @@ namespace FramePlayer.Avalonia.Tests
                 stream.Write(new byte[384]);
             }
             return path;
+        }
+
+        [Fact]
+        public void Promotion_RejectsAnEmptyReservation()
+        {
+            var destination = Path.Combine(_workspace.FullName, "destination.mp4");
+            using (var stage = new ExportOutputFile(destination, default))
+            {
+                Assert.Throws<IOException>(() => stage.CommitIfOwner(CancellationToken.None));
+            }
+
+            Assert.Empty(_workspace.GetFiles());
+        }
+
+        [Fact]
+        public void Reservation_RejectsADestinationWithoutAFileName()
+        {
+            var root = Path.GetPathRoot(_workspace.FullName);
+            Assert.NotNull(root);
+            Assert.Throws<IOException>(() =>
+            {
+                using var stage = new ExportOutputFile(root, default);
+            });
         }
 
         private static ClipExportPlan Clip(string source, string output, TimeSpan start)
