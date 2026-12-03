@@ -46,6 +46,7 @@ namespace FramePlayer.Engines.FFmpeg
         private readonly object _indexBuildSync = new object();
         private readonly FfmpegDecodedFrameCache _frameCache;
         private readonly FfmpegReviewEngineOptionsProvider _optionsProvider;
+        private readonly Func<int, int, int, IAudioOutput> _createAudioOutput;
         private readonly DecodedFrameBudgetCoordinator _budgetCoordinator;
         private readonly string _paneId;
         private FfmpegGlobalFrameIndex _globalFrameIndex;
@@ -120,9 +121,11 @@ namespace FramePlayer.Engines.FFmpeg
         internal FfmpegReviewEngine(
             FfmpegReviewEngineOptionsProvider optionsProvider,
             DecodedFrameBudgetCoordinator budgetCoordinator,
-            string paneId)
+            string paneId,
+            Func<int, int, int, IAudioOutput> createAudioOutput = null)
         {
             _optionsProvider = optionsProvider;
+            _createAudioOutput = createAudioOutput ?? AudioOutputFactory.Create;
             _frameCache = new FfmpegDecodedFrameCache(DefaultCachedPreviousFrameCount, DefaultCachedForwardFrameCount);
             _budgetCoordinator = budgetCoordinator ?? new DecodedFrameBudgetCoordinator();
             _paneId = string.IsNullOrWhiteSpace(paneId)
@@ -215,7 +218,7 @@ namespace FramePlayer.Engines.FFmpeg
 
         public bool IsAudioPlaybackActive
         {
-            get { return _audioPlaybackSession != null && _audioPlaybackSession.IsActive; }
+            get { return _audioPlaybackSession?.IsActive == true; }
         }
 
         public bool LastPlaybackUsedAudioClock { get; private set; }
@@ -224,13 +227,7 @@ namespace FramePlayer.Engines.FFmpeg
         {
             get
             {
-                var session = _audioPlaybackSession;
-                if (session != null)
-                {
-                    _lastAudioSubmittedBytes = Math.Max(_lastAudioSubmittedBytes, session.SubmittedAudioBytes);
-                }
-
-                return _lastAudioSubmittedBytes;
+                return Math.Max(_lastAudioSubmittedBytes, _audioPlaybackSession?.SubmittedAudioBytes ?? 0L);
             }
         }
 
@@ -1328,6 +1325,7 @@ namespace FramePlayer.Engines.FFmpeg
             CancellationTokenSource cancellationSource,
             CancellationToken cancellationToken)
         {
+            var notifyStopped = false;
             try
             {
                 while (true)
@@ -1337,7 +1335,8 @@ namespace FramePlayer.Engines.FFmpeg
                     var currentFrame = _currentFrame;
                     if (currentFrame == null)
                     {
-                        CompletePlaybackNaturally("playback-no-current-frame", cancellationSource);
+                        RecordPlaybackEnd("playback-no-current-frame");
+                        notifyStopped = true;
                         return;
                     }
 
@@ -1345,7 +1344,8 @@ namespace FramePlayer.Engines.FFmpeg
                     bool wasCacheHit;
                     if (!TryPreparePlaybackFrame(cancellationToken, out nextFrame, out wasCacheHit))
                     {
-                        CompletePlaybackNaturally("playback-end-of-stream", cancellationSource);
+                        RecordPlaybackEnd("playback-end-of-stream");
+                        notifyStopped = true;
                         return;
                     }
 
@@ -1363,72 +1363,32 @@ namespace FramePlayer.Engines.FFmpeg
             catch (Exception ex)
             {
                 _lastErrorMessage = ex.Message;
-                lock (_playbackSync)
-                {
-                    IsPlaying = false;
-                }
-
-                OnStateChanged();
+                notifyStopped = true;
             }
             finally
             {
                 ReleasePlaybackLoopState(cancellationSource);
+                if (notifyStopped)
+                {
+                    OnStateChanged();
+                }
             }
         }
 
         private void StopPlayback(bool raiseStateChanged)
         {
             Task playbackTask;
-            CancellationTokenSource cancellationSource;
-            FfmpegAudioPlaybackSession audioSession;
             bool wasPlaying;
 
             lock (_playbackSync)
             {
                 playbackTask = _playbackTask;
-                cancellationSource = _playbackCancellationSource;
-                audioSession = _audioPlaybackSession;
-                _audioPlaybackSession = null;
                 wasPlaying = IsPlaying || (playbackTask != null && !playbackTask.IsCompleted);
-                IsPlaying = false;
-
-                if (cancellationSource != null && !cancellationSource.IsCancellationRequested)
-                {
-                    cancellationSource.Cancel();
-                }
+                _playbackCancellationSource?.Cancel();
             }
 
-            StopAudioPlaybackSession(audioSession);
-
-            if (playbackTask != null)
-            {
-                try
-                {
-                    playbackTask.GetAwaiter().GetResult();
-                }
-                catch (OperationCanceledException)
-                {
-                    // StopPlayback cancels this task before synchronously joining it.
-                }
-            }
-
-            lock (_playbackSync)
-            {
-                if (ReferenceEquals(_playbackTask, playbackTask))
-                {
-                    _playbackTask = null;
-                }
-
-                if (ReferenceEquals(_playbackCancellationSource, cancellationSource))
-                {
-                    _playbackCancellationSource = null;
-                }
-            }
-
-            if (cancellationSource != null)
-            {
-                cancellationSource.Dispose();
-            }
+            // Its finally block owns audio teardown, after the last playback-clock read.
+            playbackTask?.GetAwaiter().GetResult();
 
             if (raiseStateChanged && wasPlaying)
             {
@@ -1436,44 +1396,28 @@ namespace FramePlayer.Engines.FFmpeg
             }
         }
 
-        private void CompletePlaybackNaturally(string anchorStrategy, CancellationTokenSource cancellationSource)
+        private void RecordPlaybackEnd(string anchorStrategy)
         {
-            FfmpegAudioPlaybackSession audioSession;
-            lock (_playbackSync)
-            {
-                audioSession = _audioPlaybackSession;
-                _audioPlaybackSession = null;
-                IsPlaying = false;
-
-                if (cancellationSource != null && !cancellationSource.IsCancellationRequested)
-                {
-                    cancellationSource.Cancel();
-                }
-            }
-
-            StopAudioPlaybackSession(audioSession);
             SetOperationInstrumentation(
                 IsGlobalFrameIndexAvailable && _position.IsFrameIndexAbsolute,
                 anchorStrategy,
                 _position.IsFrameIndexAbsolute ? _position.FrameIndex : null);
-            OnStateChanged();
         }
 
         private void ReleasePlaybackLoopState(CancellationTokenSource cancellationSource)
         {
+            // Keep IsPlaying set until the writer and device are finished. A replay cannot
+            // replace the session while its predecessor is still publishing final diagnostics.
+            StopAudioPlaybackSession(_audioPlaybackSession);
             lock (_playbackSync)
             {
-                if (ReferenceEquals(_playbackCancellationSource, cancellationSource))
-                {
-                    _playbackCancellationSource = null;
-                    _playbackTask = null;
-                }
+                _audioPlaybackSession = null;
+                _playbackCancellationSource = null;
+                _playbackTask = null;
+                IsPlaying = false;
             }
 
-            if (cancellationSource != null)
-            {
-                cancellationSource.Dispose();
-            }
+            cancellationSource.Dispose();
         }
 
         private FfmpegAudioPlaybackSession TryStartAudioPlayback(TimeSpan startPosition, CancellationToken cancellationToken)
@@ -1484,14 +1428,16 @@ namespace FramePlayer.Engines.FFmpeg
                 return null;
             }
 
+            FfmpegAudioPlaybackSession session = null;
             try
             {
-                var session = FfmpegAudioPlaybackSession.Start(_currentFilePath, startPosition, cancellationToken);
+                session = FfmpegAudioPlaybackSession.Start(_currentFilePath, startPosition, _createAudioOutput, cancellationToken);
                 LastPlaybackUsedAudioClock = session.IsActive;
                 return session;
             }
             catch (Exception ex)
             {
+                StopAudioPlaybackSession(session);
                 _lastAudioErrorMessage = ex.Message;
                 LastPlaybackUsedAudioClock = false;
                 return null;
@@ -1505,9 +1451,16 @@ namespace FramePlayer.Engines.FFmpeg
                 return;
             }
 
+            try
+            {
+                audioSession.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _lastAudioErrorMessage = ex.Message;
+            }
+
             _lastAudioSubmittedBytes = audioSession.SubmittedAudioBytes;
-            audioSession.Dispose();
-            _lastAudioSubmittedBytes = Math.Max(_lastAudioSubmittedBytes, audioSession.SubmittedAudioBytes);
             if (_lastAudioSubmittedBytes > 0L)
             {
                 LastPlaybackUsedAudioClock = true;
