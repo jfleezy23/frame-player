@@ -5943,7 +5943,7 @@ namespace FramePlayer.Avalonia.Views
             ApplyMasterTransportDuration();
 
             if (ShouldApplyPaneStateToMasterTransport(Pane.Compare) ||
-                (!_primaryEngine.IsMediaOpen && GetFocusedPane() == Pane.Compare))
+                (state.IsMediaOpen && !_primaryEngine.IsMediaOpen && GetFocusedPane() == Pane.Compare))
             {
                 UpdateMainPlayPauseVisual();
                 PlaybackStateTextBlock.Text = FormatPlaybackState(state);

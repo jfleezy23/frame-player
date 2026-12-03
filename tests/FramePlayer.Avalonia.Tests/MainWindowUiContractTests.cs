@@ -675,9 +675,8 @@ namespace FramePlayer.Avalonia.Tests
 
                     Assert.Equal("Paused", playback.Text);
                     var playMenu = RequireControl<MenuItem>(window, "PlayPauseMenuItem");
-                    async Task ToggleAndApplyEngineStateAsync()
+                    void ApplyRightEngineState()
                     {
-                        await InvokePrivateTask(window, "TogglePlaybackAsync", Type.EmptyTypes);
                         InvokePrivate(window, "CompareEngine_StateChanged", right,
                             new VideoReviewEngineStateChangedEventArgs(
                                 right.IsMediaOpen, right.IsPlaying, right.CurrentFilePath,
@@ -685,13 +684,15 @@ namespace FramePlayer.Avalonia.Tests
                         Dispatcher.UIThread.RunJobs();
                     }
 
-                    await ToggleAndApplyEngineStateAsync();
+                    await InvokePrivateTask(window, "TogglePlaybackAsync", Type.EmptyTypes);
+                    ApplyRightEngineState();
                     Assert.Equal("Playing", playback.Text);
                     Assert.Equal("Pause", playMenu.Header);
                     Assert.Equal(1, right.PlayCallCount);
                     Assert.Equal(0, left.PlayCallCount);
 
-                    await ToggleAndApplyEngineStateAsync();
+                    await InvokePrivateTask(window, "TogglePlaybackAsync", Type.EmptyTypes);
+                    ApplyRightEngineState();
                     Assert.Equal("Paused", playback.Text);
                     Assert.Equal("Play", playMenu.Header);
                     Assert.Equal(1, right.PauseCallCount);
@@ -705,6 +706,12 @@ namespace FramePlayer.Avalonia.Tests
                     Assert.Equal("Frame --", RequireControl<TextBlock>(window, "CurrentFrameTextBlock").Text);
                     Assert.Equal(0d, RequireControl<Slider>(window, "PositionSlider").Value);
                     Assert.False(RequireControl<Button>(window, "PlayPauseButton").IsEnabled);
+
+                    compare.IsChecked = true;
+                    InvokePrivate(window, "SelectPane", ParsePane("Compare"));
+                    await InvokePrivateTask(window, "CloseVideosAsync", Type.EmptyTypes);
+                    ApplyRightEngineState();
+                    Assert.Equal("A/V playback + frame review", playback.Text);
                 }
                 finally
                 {
