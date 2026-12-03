@@ -1,21 +1,22 @@
-# FFmpeg 8.1.2 Source Build Notes
+# FFmpeg 8.1 Source Build Notes
 
-This file records the isolated source-build workflow for FFmpeg 8.1.2. Build output is staged separately and promoted only after its archive and per-file hashes are recorded in the runtime manifests.
+This file records the isolated source-build workflow for the FFmpeg 8.1.4 candidate. The active source checkout still restores FFmpeg 8.1.2. Promote the new runtime on both platforms together after its archive and per-file hashes are recorded and validated.
 
 ## Build Command
 
 ```powershell
-.\scripts\ffmpeg\Build-FFmpeg-8.1.ps1 -Clean
+.\scripts\ffmpeg\Build-FFmpeg-8.1.ps1
 ```
 
-The default source/build scratch path is `%TEMP%\frameplayer-ffmpeg-8.1.2-source-build` because FFmpeg rejects out-of-tree builds when the source path contains whitespace.
+The default source/build scratch path is `%TEMP%\frameplayer-ffmpeg-8.1.4-source-build`. If it contains whitespace, supply a fresh `-WorkRoot` without spaces.
 
 ## Source
 
 - Source repository: `https://git.ffmpeg.org/ffmpeg.git`
-- Source tag: `n8.1.2`
-- Expected annotated tag object: `1c2c67c0b9f7f66ab32c19dcf7f227bcd290aa4c`
-- Expected source commit: `38b88335f99e76ed89ff3c93f877fdefce736c13`
+- Source tag: `n8.1.4`
+- Expected annotated tag object: `c76d21d928d5f6e10e3c7c896ce0c29681baacff`
+- Expected source commit: `b591b1fc0f69af869a2462963b96ef8aeeb456b6`
+- Official signed source tarball SHA-256: `8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac`. The build recipes check the equivalent tagged source commit.
 
 ## Toolchain
 
@@ -56,16 +57,16 @@ The MinGW-w64 build can also require `libwinpthread-1.dll` at runtime. The build
 The script stages output in:
 
 ```text
-Runtime\ffmpeg-8.1.2-candidate\
+Runtime\ffmpeg-8.1.4-candidate\
 ```
 
 The script also stages a local runtime bundle in:
 
 ```text
-artifacts\FramePlayer-ffmpeg-runtime-x64.zip
+artifacts\FramePlayer-ffmpeg-runtime-x64-8.1.4.zip
 ```
 
-Both paths are intentionally ignored by git. `scripts\Ensure-DevRuntime.ps1` restores the active `Runtime\ffmpeg\` directory from this self-built candidate or staged bundle instead of a third-party prebuilt bundle.
+Both paths are intentionally ignored by git. Stage the archive under `artifacts\` in a separate test checkout and supply a manifest with its actual archive and file hashes. The restore script can validate that archive without a remote URL.
 
 ## Current Restore Model
 
