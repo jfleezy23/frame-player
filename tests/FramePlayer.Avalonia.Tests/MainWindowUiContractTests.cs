@@ -10810,7 +10810,8 @@ namespace FramePlayer.Avalonia.Tests
 
             public int PlayCallCount { get; private set; }
 
-            public int SeekToTimeCallCount { get; private set; }
+            private int _seekToTimeCallCount;
+            public int SeekToTimeCallCount => Volatile.Read(ref _seekToTimeCallCount);
 
             public int StepForwardCallCount { get; private set; }
 
@@ -10887,7 +10888,9 @@ namespace FramePlayer.Avalonia.Tests
 
             public async Task SeekToTimeAsync(TimeSpan position, CancellationToken cancellationToken = default(CancellationToken))
             {
-                SeekToTimeCallCount++;
+                // Waiting tests may replace the gate as soon as this call is observable.
+                var seekCompletion = SeekTimeCompletion;
+                Interlocked.Increment(ref _seekToTimeCallCount);
                 if (StopPlayingOnSeek)
                 {
                     IsPlaying = false;
@@ -10897,9 +10900,9 @@ namespace FramePlayer.Avalonia.Tests
                 try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (SeekTimeCompletion != null)
+                    if (seekCompletion != null)
                     {
-                        await SeekTimeCompletion.Task.WaitAsync(cancellationToken);
+                        await seekCompletion.Task.WaitAsync(cancellationToken);
                     }
 
                     Position = new ReviewPosition(
