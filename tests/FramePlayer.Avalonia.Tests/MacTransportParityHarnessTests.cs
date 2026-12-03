@@ -317,17 +317,23 @@ namespace FramePlayer.Avalonia.Tests
                     position => Assert.True(
                         position <= maximumAllowed,
                         "Right pane escaped the configured loop range. Position=" + position + " range=" + loopStart + ".." + loopEnd));
+                var driftLimit = GetThreeFrameDriftLimit(
+                    primaryEngine.MediaInfo.NominalFrameRateNumerator,
+                    primaryEngine.MediaInfo.NominalFrameRateDenominator,
+                    frameStep);
                 for (var index = 0; index < primaryObservations.Count; index++)
                 {
                     var paneDelta = (primaryObservations[index] - compareObservations[index]).Duration();
                     Assert.True(
-                        paneDelta <= frameStep + frameStep + frameStep,
+                        paneDelta <= driftLimit,
                         "All-pane loop playback lost synchronization. Left=" +
                         primaryObservations[index] +
                         " right=" +
                         compareObservations[index] +
                         " delta=" +
-                        paneDelta);
+                        paneDelta +
+                        " three-frame limit=" +
+                        driftLimit);
                 }
             }
             finally
@@ -1064,11 +1070,14 @@ namespace FramePlayer.Avalonia.Tests
             }
         }
 
-        [Fact]
-        public void CompareWindow_ThreeFrameDriftLimitUsesTheNominalFramePeriod()
+        [Theory]
+        [InlineData(24_000, 1_001, 417_083L, 1_251_250L)]
+        [InlineData(30, 1, 333_333L, 1_000_000L)]
+        public void CompareWindow_ThreeFrameDriftLimitUsesTheNominalFramePeriod(
+            int numerator, int denominator, long roundedStepTicks, long expectedLimitTicks)
         {
-            var roundedStep = TimeSpan.FromTicks(417_083);
-            Assert.Equal(TimeSpan.FromTicks(1_251_250), GetThreeFrameDriftLimit(24_000, 1_001, roundedStep));
+            var roundedStep = TimeSpan.FromTicks(roundedStepTicks);
+            Assert.Equal(TimeSpan.FromTicks(expectedLimitTicks), GetThreeFrameDriftLimit(numerator, denominator, roundedStep));
         }
 
         private static TimeSpan GetThreeFrameDriftLimit(int frameRateNumerator, int frameRateDenominator, TimeSpan fallbackFrameStep)
