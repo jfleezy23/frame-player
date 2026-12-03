@@ -11,7 +11,8 @@ namespace FramePlayer.Services
     {
         public static Task<AudioInsertionResult> InsertAsync(
             AudioInsertionPlan plan,
-            CancellationToken cancellationToken = default(CancellationToken))
+            ExportOutputOptions outputOptions = default,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(plan);
 
@@ -27,10 +28,14 @@ namespace FramePlayer.Services
                     AVCodecContext* audioEncoderContext = null;
                     AVFrame* nextAudioFrame = null;
                     AVPacket* nextVideoPacket = null;
+                    ExportOutputFile? output = null;
 
                     var stopwatch = System.Diagnostics.Stopwatch.StartNew();
                     try
                     {
+                        output = new ExportOutputFile(plan.OutputFilePath, outputOptions);
+                        output.EnsureNotInput(plan.SourceFilePath);
+                        output.EnsureNotInput(plan.ReplacementAudioFilePath);
                         FfmpegNativeHelpers.ThrowIfError(
                             FfmpegNativeHelpers.OpenInput(&inputFormatContext, plan.SourceFilePath, null, null),
                             "Open source media container");
@@ -61,14 +66,14 @@ namespace FramePlayer.Services
                         nextAudioFrame = ReadRequiredAudioFrame(audioSinkContext);
 
                         var audioSinkTimeBase = ffmpeg.av_buffersink_get_time_base(audioSinkContext);
-                        outputFormatContext = NativeExportSupport.CreateMp4OutputContext(plan.OutputFilePath);
+                        outputFormatContext = NativeExportSupport.CreateMp4OutputContext(output.TemporaryPath);
                         var outputVideoStream = NativeExportSupport.AddCopiedStream(outputFormatContext, inputVideoStream);
                         var outputAudioStream = NativeExportSupport.AddAudioEncoderStream(
                             outputFormatContext,
                             nextAudioFrame,
                             out audioEncoderContext);
 
-                        NativeExportSupport.OpenOutputIo(outputFormatContext, plan.OutputFilePath);
+                        NativeExportSupport.OpenOutputIo(outputFormatContext, output.TemporaryPath);
                         NativeExportSupport.WriteOutputHeader(outputFormatContext);
 
                         nextVideoPacket = AllocateVideoCopyPacket();
@@ -126,16 +131,18 @@ namespace FramePlayer.Services
                             ffmpeg.av_write_trailer(outputFormatContext),
                             "Finalize audio insertion output");
 
+                        var media = NativeExportSupport.CloseAndValidateOutput(ref outputFormatContext, output.TemporaryPath,
+                            inputVideoStream->codecpar->width, inputVideoStream->codecpar->height, expectedAudio: true);
+                        output.CommitIfOwner(cancellationToken);
                         stopwatch.Stop();
-                        NativeExportSupport.ProbeOutput(plan.OutputFilePath, out var probedDuration, out _, out _, out var probedHasAudioStream);
                         return new AudioInsertionResult(
                             true,
                             plan,
                             "Audio insertion completed.",
                             0,
                             stopwatch.Elapsed,
-                            probedDuration,
-                            probedHasAudioStream,
+                            media.Duration,
+                            media.HasAudioStream,
                             string.Empty,
                             string.Empty);
                     }
@@ -160,6 +167,7 @@ namespace FramePlayer.Services
                         NativeExportSupport.FreeCodecContext(ref audioEncoderContext);
                         NativeExportSupport.CloseOutputContext(ref outputFormatContext);
                         NativeExportSupport.FreeFilterGraph(ref filterGraph);
+                        output?.Dispose();
 
                         if (inputFormatContext != null)
                         {

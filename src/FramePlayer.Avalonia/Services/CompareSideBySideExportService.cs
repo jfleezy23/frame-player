@@ -94,15 +94,16 @@ namespace FramePlayer.Services
             CancellationToken cancellationToken = default(CancellationToken))
         {
             var plan = CreatePlan(request);
-            return await _hostClient.ExportCompareAsync(plan, cancellationToken).ConfigureAwait(false);
+            return await _hostClient.ExportCompareAsync(plan, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 
         public static async Task<CompareSideBySideExportResult> ExportPlanAsync(
             CompareSideBySideExportPlan plan,
-            CancellationToken cancellationToken = default(CancellationToken))
+            bool overwriteExisting = false,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(plan);
-            return await new ExportHostClient().ExportCompareAsync(plan, cancellationToken).ConfigureAwait(false);
+            return await new ExportHostClient().ExportCompareAsync(plan, overwriteExisting, cancellationToken).ConfigureAwait(false);
         }
 
         private static CompareSideBySideExportPlan BuildLoopPlan(

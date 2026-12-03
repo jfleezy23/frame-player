@@ -140,15 +140,15 @@ namespace FramePlayer.Avalonia.Tests
                 "MainWindow.axaml.cs"));
 
             Assert.Contains(
-                "ClipExportService.ExportPlanAsync(plan, CancellationToken.None)",
+                "ClipExportService.ExportPlanAsync(",
                 source,
                 StringComparison.Ordinal);
             Assert.Contains(
-                "CompareSideBySideExportService.ExportPlanAsync(plan, CancellationToken.None)",
+                "CompareSideBySideExportService.ExportPlanAsync(",
                 source,
                 StringComparison.Ordinal);
             Assert.Contains(
-                "AudioInsertionService.InsertPlanAsync(plan, CancellationToken.None)",
+                "AudioInsertionService.InsertPlanAsync(",
                 source,
                 StringComparison.Ordinal);
             Assert.DoesNotContain("NativeClipExportService.ExportAsync(plan)", source, StringComparison.Ordinal);

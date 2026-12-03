@@ -7191,6 +7191,7 @@ namespace FramePlayer.Avalonia.Views
                 }
             }
 
+            var overwriteExisting = string.IsNullOrWhiteSpace(outputPath) && File.Exists(resolvedOutputPath);
             try
             {
                 await engine.PauseAsync().ConfigureAwait(false);
@@ -7206,7 +7207,7 @@ namespace FramePlayer.Avalonia.Views
                     ffmpegEngine,
                     BuildPaneViewport(pane, engine.MediaInfo));
                 var plan = ClipExportService.CreatePlan(request);
-                var result = await ClipExportService.ExportPlanAsync(plan, CancellationToken.None).ConfigureAwait(false);
+                var result = await ClipExportService.ExportPlanAsync(plan, overwriteExisting).ConfigureAwait(false);
                 await SetStatusMessageAsync(result.Succeeded
                     ? "Clip export completed: " + Path.GetFileName(result.Plan.OutputFilePath)
                     : "Clip export failed: " + result.Message).ConfigureAwait(false);
@@ -7270,6 +7271,7 @@ namespace FramePlayer.Avalonia.Views
                 }
             }
 
+            var overwriteExisting = string.IsNullOrWhiteSpace(outputPath) && File.Exists(resolvedOutputPath);
             try
             {
                 await primaryEngine.PauseAsync().ConfigureAwait(false);
@@ -7290,7 +7292,7 @@ namespace FramePlayer.Avalonia.Views
                     CompareEngine = compareEngine
                 };
                 var plan = CompareSideBySideExportService.CreatePlan(request);
-                var result = await CompareSideBySideExportService.ExportPlanAsync(plan, CancellationToken.None).ConfigureAwait(false);
+                var result = await CompareSideBySideExportService.ExportPlanAsync(plan, overwriteExisting).ConfigureAwait(false);
                 await SetStatusMessageAsync(result.Succeeded
                     ? "Side-by-side compare export completed: " + Path.GetFileName(result.Plan.OutputFilePath)
                     : "Side-by-side compare export failed: " + result.Message).ConfigureAwait(false);
@@ -7580,10 +7582,13 @@ namespace FramePlayer.Avalonia.Views
                 return null;
             }
 
-            return await ReplaceAudioTrackAsync(replacementAudioPath, outputPath);
+            return await ReplaceAudioTrackCoreAsync(replacementAudioPath, outputPath, File.Exists(outputPath));
         }
 
-        private async Task<AudioInsertionResult?> ReplaceAudioTrackAsync(string replacementAudioFilePath, string outputPath)
+        private Task<AudioInsertionResult?> ReplaceAudioTrackAsync(string replacementAudioFilePath, string outputPath)
+            => ReplaceAudioTrackCoreAsync(replacementAudioFilePath, outputPath, overwriteExisting: false);
+
+        private async Task<AudioInsertionResult?> ReplaceAudioTrackCoreAsync(string replacementAudioFilePath, string outputPath, bool overwriteExisting)
         {
             var ffmpegEngine = _primaryEngine as FfmpegReviewEngine;
             if (ffmpegEngine == null || !_primaryEngine.IsMediaOpen)
@@ -7603,7 +7608,7 @@ namespace FramePlayer.Avalonia.Views
                     PanePrimaryLabel,
                     BuildReviewSessionSnapshot(Pane.Primary, _primaryEngine));
                 var plan = AudioInsertionService.CreatePlan(request);
-                var result = await AudioInsertionService.InsertPlanAsync(plan, CancellationToken.None).ConfigureAwait(false);
+                var result = await AudioInsertionService.InsertPlanAsync(plan, overwriteExisting).ConfigureAwait(false);
                 await SetStatusMessageAsync(result.Succeeded
                     ? "Audio track replaced: " + Path.GetFileName(result.Plan.OutputFilePath)
                     : "Audio insertion failed: " + result.Message).ConfigureAwait(false);
@@ -7981,6 +7986,7 @@ namespace FramePlayer.Avalonia.Views
             {
                 Title = title,
                 SuggestedFileName = suggestedFileName,
+                ShowOverwritePrompt = true,
                 FileTypeChoices = new[]
                 {
                     new FilePickerFileType(fileTypeName)

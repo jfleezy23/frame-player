@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using FFmpeg.AutoGen;
+using FramePlayer.Core.Models;
 using FramePlayer.Engines.FFmpeg;
 
 namespace FramePlayer.Services
@@ -23,6 +24,7 @@ namespace FramePlayer.Services
             int outputWidth,
             int outputHeight,
             bool includeAudio,
+            ExportOutputOptions outputOptions,
             System.Threading.CancellationToken cancellationToken)
         {
             ValidateGraphExportArguments(outputFilePath, filterGraph);
@@ -39,9 +41,15 @@ namespace FramePlayer.Services
             AVCodecContext* audioEncoderContext = null;
             AVFrame* nextVideoFrame = null;
             AVFrame* nextAudioFrame = null;
+            ExportOutputFile? output = null;
 
             try
             {
+                output = new ExportOutputFile(outputFilePath, outputOptions);
+                foreach (var source in fileSources)
+                {
+                    output.EnsureNotInput(source.FilePath);
+                }
                 filterGraphContext = ffmpeg.avfilter_graph_alloc();
                 if (filterGraphContext == null)
                 {
@@ -64,7 +72,7 @@ namespace FramePlayer.Services
                 long? lastVideoFramePts = null;
                 long? lastAudioFramePts = null;
 
-                outputFormatContext = CreateMp4OutputContext(outputFilePath);
+                outputFormatContext = CreateMp4OutputContext(output.TemporaryPath);
                 var outputVideoStream = AddVideoEncoderStream(
                     outputFormatContext,
                     outputWidth,
@@ -79,7 +87,7 @@ namespace FramePlayer.Services
                     out audioEncoderContext,
                     out var audioSinkTimeBase);
 
-                OpenOutputIo(outputFormatContext, outputFilePath);
+                OpenOutputIo(outputFormatContext, output.TemporaryPath);
                 WriteOutputHeader(outputFormatContext);
 
                 nextVideoFrame = ReadNextFilterFrame(videoSinkContext);
@@ -133,17 +141,18 @@ namespace FramePlayer.Services
                     ffmpeg.av_write_trailer(outputFormatContext),
                     "Finalize export output");
 
+                var media = CloseAndValidateOutput(ref outputFormatContext, output.TemporaryPath, outputWidth, outputHeight, includeAudio);
+                output.CommitIfOwner(cancellationToken);
                 stopwatch.Stop();
-                ProbeOutput(outputFilePath, out var probedDuration, out var probedVideoWidth, out var probedVideoHeight, out var probedHasAudioStream);
                 return new GraphExportOutcome(
                     true,
                     string.Empty,
                     0,
                     stopwatch.Elapsed,
-                    probedDuration,
-                    probedVideoWidth,
-                    probedVideoHeight,
-                    probedHasAudioStream,
+                    media.Duration,
+                    media.PixelWidth,
+                    media.PixelHeight,
+                    media.HasAudioStream,
                     string.Empty,
                     string.Empty);
             }
@@ -170,6 +179,7 @@ namespace FramePlayer.Services
                 FreeCodecContext(ref videoEncoderContext);
                 CloseOutputContext(ref outputFormatContext);
                 FreeFilterGraph(ref filterGraphContext);
+                output?.Dispose();
             }
         }
 
@@ -785,27 +795,22 @@ namespace FramePlayer.Services
             internal string ContextName => FilterName + "@" + InstanceName;
         }
 
-        internal static void ProbeOutput(
-            string outputFilePath,
-            out TimeSpan? probedDuration,
-            out int? probedVideoWidth,
-            out int? probedVideoHeight,
-            out bool? probedHasAudioStream)
+        internal static VideoMediaInfo CloseAndValidateOutput(ref AVFormatContext* outputFormatContext,
+            string path, int expectedWidth, int expectedHeight, bool expectedAudio)
         {
-            probedDuration = null;
-            probedVideoWidth = null;
-            probedVideoHeight = null;
-            probedHasAudioStream = null;
-
-            if (!MediaProbeService.TryProbeVideoMediaInfo(outputFilePath, out var mediaInfo, out _))
+            FfmpegNativeHelpers.ThrowIfError(CloseOutputContext(ref outputFormatContext), "Close export output file");
+            if (!MediaProbeService.TryProbeVideoMediaInfo(path, out var mediaInfo, out var error))
             {
-                return;
+                throw new InvalidDataException("The completed export could not be probed: " + error);
             }
 
-            probedDuration = mediaInfo.Duration > TimeSpan.Zero ? mediaInfo.Duration : null;
-            probedVideoWidth = mediaInfo.PixelWidth > 0 ? (int?)mediaInfo.PixelWidth : null;
-            probedVideoHeight = mediaInfo.PixelHeight > 0 ? (int?)mediaInfo.PixelHeight : null;
-            probedHasAudioStream = mediaInfo.HasAudioStream;
+            if (mediaInfo.Duration <= TimeSpan.Zero || mediaInfo.PixelWidth != expectedWidth ||
+                mediaInfo.PixelHeight != expectedHeight || mediaInfo.HasAudioStream != expectedAudio)
+            {
+                throw new InvalidDataException("The completed export has unexpected duration, video dimensions or audio streams.");
+            }
+
+            return mediaInfo;
         }
 
         internal static void FreeFrame(ref AVFrame* frame)
@@ -844,21 +849,23 @@ namespace FramePlayer.Services
             codecContext = null;
         }
 
-        internal static void CloseOutputContext(ref AVFormatContext* outputFormatContext)
+        internal static int CloseOutputContext(ref AVFormatContext* outputFormatContext)
         {
             if (outputFormatContext == null)
             {
-                return;
+                return 0;
             }
 
+            var closeResult = 0;
             if ((outputFormatContext->oformat->flags & ffmpeg.AVFMT_NOFILE) == 0 && outputFormatContext->pb != null)
             {
-                ffmpeg.avio_closep(&outputFormatContext->pb);
+                closeResult = ffmpeg.avio_closep(&outputFormatContext->pb);
             }
 
             var outputFormatContextToFree = outputFormatContext;
             ffmpeg.avformat_free_context(outputFormatContextToFree);
             outputFormatContext = null;
+            return closeResult;
         }
 
         internal static void FreeFilterGraph(ref AVFilterGraph* filterGraph)

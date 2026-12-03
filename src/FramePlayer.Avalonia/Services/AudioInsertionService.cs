@@ -117,15 +117,16 @@ namespace FramePlayer.Services
             CancellationToken cancellationToken = default(CancellationToken))
         {
             var plan = CreatePlan(request);
-            return await _hostClient.InsertAudioAsync(plan, cancellationToken).ConfigureAwait(false);
+            return await _hostClient.InsertAudioAsync(plan, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 
         public static async Task<AudioInsertionResult> InsertPlanAsync(
             AudioInsertionPlan plan,
-            CancellationToken cancellationToken = default(CancellationToken))
+            bool overwriteExisting = false,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(plan);
-            return await new ExportHostClient().InsertAudioAsync(plan, cancellationToken).ConfigureAwait(false);
+            return await new ExportHostClient().InsertAudioAsync(plan, overwriteExisting, cancellationToken).ConfigureAwait(false);
         }
 
     }
