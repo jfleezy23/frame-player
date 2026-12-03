@@ -299,12 +299,10 @@ namespace FramePlayer.Avalonia.Tests
                     compareObservations.Add(compareEngine.Position.PresentationTime);
                 }
 
-                await InvokeWindowTaskAsync(
-                        window!,
-                        "PausePlaybackAsync",
-                        true,
-                        (SynchronizedOperationScope?)SynchronizedOperationScope.AllPanes)
-                    .WaitAsync(TimeSpan.FromSeconds(10));
+                await PauseAllPanePlaybackWithDispatcherPumpAsync(
+                    window!,
+                    required: true,
+                    "Timed out pausing both panes after loop playback.");
 
                 var maximumAllowed = loopEnd + frameStep + frameStep;
                 Assert.All(
