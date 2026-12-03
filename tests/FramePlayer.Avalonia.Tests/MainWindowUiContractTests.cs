@@ -4166,6 +4166,54 @@ namespace FramePlayer.Avalonia.Tests
             });
         }
 
+        [Theory]
+        [InlineData("Primary", "Compare")]
+        [InlineData("Compare", "Primary")]
+        public void ComparePlayback_PreservesExactCatchUpPairBeforeDispatcherRuns(string leadingPane, string laggingPane)
+        {
+            _fixture.Run(() =>
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var mediaInfo = CreateMediaInfo("same.mp4", TimeSpan.FromSeconds(10));
+                    TestVideoReviewEngine CreateEngine() => new()
+                    {
+                        IsMediaOpen = true,
+                        IsPlaying = true,
+                        CurrentFilePath = "same.mp4",
+                        MediaInfo = mediaInfo
+                    };
+                    SetPrivateField(window, "_primaryEngine", CreateEngine());
+                    SetPrivateField(window, "_compareEngine", CreateEngine());
+                    RequireControl<CheckBox>(window, "CompareModeCheckBox").IsChecked = true;
+                    var intent = (int)InvokePrivate(window, "BeginAllPaneTransportIntent");
+                    Assert.True((bool)InvokePrivate(window, "TryBeginSynchronizedFramePresentation", intent));
+                    var generation = GetPrivateField<long>(window, "_synchronizedFramePresentationGeneration");
+
+                    using var leadingFrame = CreateFrameBuffer(8, 4, TimeSpan.FromSeconds(2));
+                    using var laggingFrame = CreateFrameBuffer(8, 4, TimeSpan.FromSeconds(1));
+                    using var catchUpFrame = CreateFrameBuffer(8, 4, TimeSpan.FromSeconds(2));
+                    InvokePrivate(window, "QueueFramePresentation", ParsePane(leadingPane), leadingFrame);
+                    InvokePrivate(window, "QueueFramePresentation", ParsePane(laggingPane), laggingFrame);
+                    InvokePrivate(window, "QueueFramePresentation", ParsePane(laggingPane), catchUpFrame);
+
+                    // All three frames are available before the UI processes one presentation job.
+                    InvokePrivate(window, "PresentPendingSynchronizedFrames", generation);
+                    var primary = GetPrivateField<DecodedFrameBuffer>(window, "_primaryFrameBuffer");
+                    var compare = GetPrivateField<DecodedFrameBuffer>(window, "_compareFrameBuffer");
+                    Assert.NotNull(primary);
+                    Assert.NotNull(compare);
+                    Assert.Equal(leadingFrame.Descriptor.FrameIndex, primary.Descriptor.FrameIndex);
+                    Assert.Equal(primary.Descriptor.FrameIndex, compare.Descriptor.FrameIndex);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
         [Fact]
         public async Task PrimaryPlaybackStateChanged_FromBackgroundThreadPostsUiWork()
         {

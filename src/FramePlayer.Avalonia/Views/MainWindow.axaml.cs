@@ -5260,9 +5260,19 @@ namespace FramePlayer.Avalonia.Views
                 }
 
                 if (!_synchronizedFramePresentationQueued &&
-                    _pendingSynchronizedPrimaryFrame != null &&
-                    _pendingSynchronizedCompareFrame != null)
+                    _pendingSynchronizedPrimaryFrame is { } primary &&
+                    _pendingSynchronizedCompareFrame is { } compare)
                 {
+                    // Make room for a matching arrival before the dispatcher sees the pair.
+                    // Otherwise the lagging slot discards its own catch-up frame.
+                    if (_synchronizedFrameAlignmentSourceDescriptor == null &&
+                        RequiresExactFrameIdentity(primary.Descriptor, compare.Descriptor) &&
+                        !HaveMatchingFrameIdentity(primary.Descriptor, compare.Descriptor))
+                    {
+                        DiscardEarlierSynchronizedFrameLocked(primary, compare);
+                        return true;
+                    }
+
                     _synchronizedFramePresentationQueued = true;
                     generation = _synchronizedFramePresentationGeneration;
                     shouldPost = true;
@@ -5421,6 +5431,12 @@ namespace FramePlayer.Avalonia.Views
                 return (primary, compare);
             }
 
+            DiscardEarlierSynchronizedFrameLocked(primary, compare);
+            return (null, null);
+        }
+
+        private void DiscardEarlierSynchronizedFrameLocked(DecodedFrameBuffer primary, DecodedFrameBuffer compare)
+        {
             if (IsFrameDescriptorEarlier(primary.Descriptor, compare.Descriptor))
             {
                 _pendingSynchronizedPrimaryFrame = null;
@@ -5431,8 +5447,6 @@ namespace FramePlayer.Avalonia.Views
                 _pendingSynchronizedCompareFrame = null;
                 compare.Dispose();
             }
-
-            return (null, null);
         }
 
         private static bool HaveMatchingFrameIdentity(
