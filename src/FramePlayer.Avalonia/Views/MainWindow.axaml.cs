@@ -5265,11 +5265,8 @@ namespace FramePlayer.Avalonia.Views
                 {
                     // Make room for a matching arrival before the dispatcher sees the pair.
                     // Otherwise the lagging slot discards its own catch-up frame.
-                    if (_synchronizedFrameAlignmentSourceDescriptor == null &&
-                        RequiresExactFrameIdentity(primary.Descriptor, compare.Descriptor) &&
-                        !HaveMatchingFrameIdentity(primary.Descriptor, compare.Descriptor))
+                    if (TryDiscardMismatchedSynchronizedFrameBeforePresentationLocked(primary, compare))
                     {
-                        DiscardEarlierSynchronizedFrameLocked(primary, compare);
                         return true;
                     }
 
@@ -5431,13 +5428,46 @@ namespace FramePlayer.Avalonia.Views
                 return (primary, compare);
             }
 
-            DiscardEarlierSynchronizedFrameLocked(primary, compare);
+            DiscardSynchronizedFrameLocked(IsFrameDescriptorEarlier(primary.Descriptor, compare.Descriptor), primary, compare);
             return (null, null);
         }
 
-        private void DiscardEarlierSynchronizedFrameLocked(DecodedFrameBuffer primary, DecodedFrameBuffer compare)
+        private bool TryDiscardMismatchedSynchronizedFrameBeforePresentationLocked(
+            DecodedFrameBuffer primary, DecodedFrameBuffer compare)
         {
-            if (IsFrameDescriptorEarlier(primary.Descriptor, compare.Descriptor))
+            // The dispatcher must settle an explicit alignment or capture a new offset.
+            if (_synchronizedFrameAlignmentSourceDescriptor != null ||
+                _captureSynchronizedFramePresentationTimeOffset)
+            {
+                return false;
+            }
+
+            bool discardPrimary;
+            if (RequiresExactFrameIdentity(primary.Descriptor, compare.Descriptor))
+            {
+                if (HaveMatchingFrameIdentity(primary.Descriptor, compare.Descriptor))
+                {
+                    return false;
+                }
+                discardPrimary = IsFrameDescriptorEarlier(primary.Descriptor, compare.Descriptor);
+            }
+            else
+            {
+                var delta = GetSynchronizedPresentationDelta(primary, compare);
+                if (delta.Duration() <= GetSynchronizedFramePresentationTolerance())
+                {
+                    return false;
+                }
+                discardPrimary = delta < TimeSpan.Zero;
+            }
+
+            DiscardSynchronizedFrameLocked(discardPrimary, primary, compare);
+            return true;
+        }
+
+        private void DiscardSynchronizedFrameLocked(bool discardPrimary, DecodedFrameBuffer primary, DecodedFrameBuffer compare)
+        {
+            if (discardPrimary)
             {
                 _pendingSynchronizedPrimaryFrame = null;
                 primary.Dispose();
@@ -5504,10 +5534,7 @@ namespace FramePlayer.Avalonia.Views
                 _captureSynchronizedFramePresentationTimeOffset = false;
             }
 
-            var delta =
-                primary.Descriptor.PresentationTime -
-                compare.Descriptor.PresentationTime -
-                _synchronizedFramePresentationTimeOffset;
+            var delta = GetSynchronizedPresentationDelta(primary, compare);
             if (delta.Duration() <= tolerance)
             {
                 _pendingSynchronizedPrimaryFrame = null;
@@ -5515,19 +5542,13 @@ namespace FramePlayer.Avalonia.Views
                 return (primary, compare);
             }
 
-            if (delta < TimeSpan.Zero)
-            {
-                _pendingSynchronizedPrimaryFrame = null;
-                primary.Dispose();
-            }
-            else
-            {
-                _pendingSynchronizedCompareFrame = null;
-                compare.Dispose();
-            }
-
+            DiscardSynchronizedFrameLocked(delta < TimeSpan.Zero, primary, compare);
             return (null, null);
         }
+
+        private TimeSpan GetSynchronizedPresentationDelta(DecodedFrameBuffer primary, DecodedFrameBuffer compare) =>
+            primary.Descriptor.PresentationTime - compare.Descriptor.PresentationTime -
+            _synchronizedFramePresentationTimeOffset;
 
         private bool TrySetSynchronizedPaneBitmaps(
             DecodedFrameBuffer primaryFrameBuffer,
